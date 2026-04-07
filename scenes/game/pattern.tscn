@@ -1,0 +1,86 @@
+[gd_scene load_steps=12 format=3 uid="uid://5aumqh17lsj8"]
+
+[ext_resource type="Script" path="res://scenes/game/pattern.gd" id="1_x5lul"]
+[ext_resource type="Script" path="res://scenes/game/patternTileMap.gd" id="2_aw6eg"]
+[ext_resource type="Texture2D" uid="uid://d2cnvhb0lbbdg" path="res://assets/clear-tile.png" id="2_p5ffe"]
+[ext_resource type="Texture2D" uid="uid://bsmpqdjo0ttds" path="res://assets/lock-32.png" id="5_1s1pl"]
+[ext_resource type="Texture2D" uid="uid://bkxr3qivy88ur" path="res://assets/home-32.png" id="5_fh1uv"]
+[ext_resource type="Texture2D" uid="uid://qb4foux8jqgp" path="res://assets/dark-tile.png" id="5_ijm5t"]
+
+[sub_resource type="TileSetAtlasSource" id="TileSetAtlasSource_fi8dx"]
+texture = ExtResource("2_p5ffe")
+texture_region_size = Vector2i(32, 32)
+0:0/0 = 0
+1:0/0 = 0
+2:0/0 = 0
+0:1/0 = 0
+1:1/0 = 0
+2:1/0 = 0
+0:2/0 = 0
+1:2/0 = 0
+2:2/0 = 0
+
+[sub_resource type="TileSetAtlasSource" id="TileSetAtlasSource_gpf5h"]
+texture = ExtResource("5_ijm5t")
+0:0/0 = 0
+1:0/0 = 0
+2:0/0 = 0
+3:0/0 = 0
+4:0/0 = 0
+5:0/0 = 0
+0:1/0 = 0
+1:1/0 = 0
+2:1/0 = 0
+3:1/0 = 0
+4:1/0 = 0
+5:1/0 = 0
+0:2/0 = 0
+1:2/0 = 0
+2:2/0 = 0
+3:2/0 = 0
+4:2/0 = 0
+5:2/0 = 0
+0:3/0 = 0
+1:3/0 = 0
+2:3/0 = 0
+3:3/0 = 0
+4:3/0 = 0
+5:3/0 = 0
+0:4/0 = 0
+1:4/0 = 0
+2:4/0 = 0
+3:4/0 = 0
+4:4/0 = 0
+5:4/0 = 0
+0:5/0 = 0
+1:5/0 = 0
+2:5/0 = 0
+3:5/0 = 0
+4:5/0 = 0
+5:5/0 = 0
+
+[sub_resource type="TileSetAtlasSource" id="TileSetAtlasSource_4ooxn"]
+texture = ExtResource("5_fh1uv")
+texture_region_size = Vector2i(32, 32)
+0:0/0 = 0
+
+[sub_resource type="TileSetAtlasSource" id="TileSetAtlasSource_5ekqr"]
+texture = ExtResource("5_1s1pl")
+texture_region_size = Vector2i(32, 32)
+0:0/0 = 0
+
+[sub_resource type="TileSet" id="TileSet_6jsak"]
+tile_size = Vector2i(32, 32)
+sources/0 = SubResource("TileSetAtlasSource_fi8dx")
+sources/3 = SubResource("TileSetAtlasSource_gpf5h")
+sources/4 = SubResource("TileSetAtlasSource_4ooxn")
+sources/6 = SubResource("TileSetAtlasSource_5ekqr")
+
+[node name="pattern" type="Node2D"]
+script = ExtResource("1_x5lul")
+
+[node name="TileMap" type="TileMap" parent="."]
+tile_set = SubResource("TileSet_6jsak")
+format = 2
+layer_1/tile_data = PackedInt32Array()
+script = ExtResource("2_aw6eg")

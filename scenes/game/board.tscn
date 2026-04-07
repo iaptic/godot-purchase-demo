@@ -1,0 +1,36 @@
+[gd_scene load_steps=8 format=3 uid="uid://dsgcpvbclvrn8"]
+
+[ext_resource type="Script" path="res://scenes/game/board.gd" id="1_lo5xt"]
+[ext_resource type="Texture2D" uid="uid://d2cnvhb0lbbdg" path="res://assets/clear-tile.png" id="1_uhdhw"]
+[ext_resource type="Texture2D" uid="uid://qb4foux8jqgp" path="res://assets/dark-tile.png" id="2_xcco6"]
+[ext_resource type="Script" path="res://scenes/game/boardTileMap.gd" id="4_46rw2"]
+
+[sub_resource type="TileSetAtlasSource" id="TileSetAtlasSource_fgtk0"]
+texture = ExtResource("1_uhdhw")
+texture_region_size = Vector2i(100, 100)
+0:0/0 = 0
+0:0/0/physics_layer_0/linear_velocity = Vector2(0, 0)
+0:0/0/physics_layer_0/angular_velocity = 0.0
+
+[sub_resource type="TileSetAtlasSource" id="TileSetAtlasSource_cc7dr"]
+texture = ExtResource("2_xcco6")
+texture_region_size = Vector2i(100, 100)
+0:0/0 = 0
+0:0/0/physics_layer_0/linear_velocity = Vector2(0, 0)
+0:0/0/physics_layer_0/angular_velocity = 0.0
+
+[sub_resource type="TileSet" id="TileSet_8ibtq"]
+tile_size = Vector2i(100, 100)
+physics_layer_0/collision_layer = 1
+sources/3 = SubResource("TileSetAtlasSource_fgtk0")
+sources/4 = SubResource("TileSetAtlasSource_cc7dr")
+
+[node name="board" type="Node2D"]
+script = ExtResource("1_lo5xt")
+
+[node name="TileMap" type="TileMap" parent="."]
+tile_set = SubResource("TileSet_8ibtq")
+rendering_quadrant_size = 15
+format = 2
+layer_1/tile_data = PackedInt32Array()
+script = ExtResource("4_46rw2")

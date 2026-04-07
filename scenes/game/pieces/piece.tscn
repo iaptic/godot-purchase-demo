@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://dk537vvmxi04w"]
+
+[ext_resource type="Script" path="res://scenes/game/pieces/piece.gd" id="1_fq6f2"]
+
+[node name="piece" type="Node2D"]
+script = ExtResource("1_fq6f2")

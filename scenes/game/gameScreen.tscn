@@ -1,0 +1,31 @@
+[gd_scene load_steps=6 format=3 uid="uid://vqmyrno12wbe"]
+
+[ext_resource type="Script" path="res://scenes/game/gameScreen.gd" id="1_wi6xn"]
+[ext_resource type="Texture2D" uid="uid://k4u7q7mcsd55" path="res://assets/previous-button.png" id="2_3eyh4"]
+[ext_resource type="PackedScene" uid="uid://5aumqh17lsj8" path="res://scenes/game/pattern.tscn" id="2_3swa1"]
+[ext_resource type="PackedScene" uid="uid://dsgcpvbclvrn8" path="res://scenes/game/board.tscn" id="2_u75lo"]
+[ext_resource type="Script" path="res://scenes/game/backButton.gd" id="2_yu2vh"]
+
+[node name="gameScreen" type="Node2D"]
+script = ExtResource("1_wi6xn")
+
+[node name="pattern" parent="." instance=ExtResource("2_3swa1")]
+position = Vector2(56, 200)
+
+[node name="board" parent="." instance=ExtResource("2_u75lo")]
+position = Vector2(168, 72)
+
+[node name="backButton" type="Button" parent="."]
+self_modulate = Color(1, 1, 1, 0)
+offset_right = 80.0
+offset_bottom = 80.0
+script = ExtResource("2_yu2vh")
+
+[node name="texture" type="Sprite2D" parent="backButton"]
+position = Vector2(40, 40)
+scale = Vector2(0.4, 0.4)
+texture = ExtResource("2_3eyh4")
+
+[node name="pieces" type="Node2D" parent="."]
+
+[connection signal="pressed" from="backButton" to="." method="_on_back_button_pressed"]

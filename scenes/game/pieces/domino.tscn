@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://c83esa2fy82f1"]
+
+[ext_resource type="Script" path="res://scenes/game/pieces/domino.gd" id="1_2yqlu"]
+
+[node name="domino" type="Node2D"]
+script = ExtResource("1_2yqlu")

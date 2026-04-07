@@ -1,0 +1,32 @@
+[gd_scene load_steps=5 format=3 uid="uid://rqdms3pg7ese"]
+
+[ext_resource type="Script" path="res://scenes/main.gd" id="1_vry73"]
+[ext_resource type="Script" path="res://scenes/newGameButton.gd" id="2_cla4l"]
+[ext_resource type="Texture2D" uid="uid://b6vmjhirpmh3p" path="res://assets/play.png" id="2_e0nat"]
+
+[sub_resource type="CanvasItemMaterial" id="CanvasItemMaterial_esut1"]
+
+[node name="MainMenu" type="CanvasLayer"]
+script = ExtResource("1_vry73")
+
+[node name="newGameButton" type="Button" parent="."]
+self_modulate = Color(1, 1, 1, 0)
+visibility_layer = 3
+offset_left = 136.0
+offset_top = 232.0
+offset_right = 264.0
+offset_bottom = 288.0
+text = "
+"
+script = ExtResource("2_cla4l")
+
+[node name="sprite" type="Sprite2D" parent="newGameButton"]
+texture_filter = 1
+material = SubResource("CanvasItemMaterial_esut1")
+use_parent_material = true
+position = Vector2(64, 24)
+scale = Vector2(0.164373, 0.173733)
+texture = ExtResource("2_e0nat")
+
+[connection signal="button_down" from="newGameButton" to="newGameButton" method="_on_button_down"]
+[connection signal="pressed" from="newGameButton" to="." method="_on_new_game_button_pressed"]
