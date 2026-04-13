@@ -1,0 +1,6 @@
+[configuration]
+entry_symbol = "swift_godot_init"
+compatibility_minimum = 4.2
+
+[libraries]
+macos.arm64 = "res://addons/godot-purchase/bin/libgodot-purchase.dylib"

@@ -3,3 +3,6 @@
 
 # macOS
 .DS_Store
+
+# Plugin build artifacts (copied from plugin build, not committed)
+addons/godot-purchase/bin/
