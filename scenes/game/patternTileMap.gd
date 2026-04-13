@@ -34,5 +34,3 @@ func string_to_vector2(s: String) -> Vector2:
 	var vector = Vector2(x, y)
 	
 	return vector
-
-
