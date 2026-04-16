@@ -3,29 +3,27 @@ extends SceneTree
 func _init():
     var ok := true
 
-    # Check class exists
-    if ClassDB.class_exists("GodotIapticPlugin"):
-        print("[godot-purchase:test] GodotIapticPlugin class: FOUND")
+    # Class exists?
+    if ClassDB.class_exists("IapStore"):
+        print("[godot-purchase:test] IapStore class: FOUND")
     else:
-        print("[godot-purchase:test] GodotIapticPlugin class: NOT FOUND")
+        print("[godot-purchase:test] IapStore class: NOT FOUND")
         ok = false
 
-    # Try instantiation
+    # Instantiable?
     if ok:
-        var plugin = ClassDB.instantiate("GodotIapticPlugin")
-        if plugin:
+        var iap = ClassDB.instantiate("IapStore")
+        if iap:
             print("[godot-purchase:test] Instantiation: OK")
-            # Try a simple callable
-            var hello = plugin.sayHello()
-            print("[godot-purchase:test] sayHello(): " + str(hello))
-            plugin.free()
+            var marker = iap._phase4_skeleton_marker()
+            print("[godot-purchase:test] Skeleton marker: " + str(marker))
+            if marker != "iap_store_alive":
+                print("[godot-purchase:test] Marker mismatch!")
+                ok = false
+            iap.free()
         else:
             print("[godot-purchase:test] Instantiation: FAILED")
             ok = false
 
-    if ok:
-        print("[godot-purchase:test] PASS")
-    else:
-        print("[godot-purchase:test] FAIL")
-
-    quit()
+    print("[godot-purchase:test] " + ("PASS" if ok else "FAIL"))
+    quit(0 if ok else 1)
