@@ -9,6 +9,7 @@ func _init():
     _test_m1_class_loaded()
     _test_m2_enums_visible()
     _test_m2_iaperror_instantiable()
+    _test_m3_runtime_types()
 
     if failures.is_empty():
         print("[godot-purchase:test] PASS (all milestones)")
@@ -62,3 +63,15 @@ func _test_m2_iaperror_instantiable() -> void:
         _expect(err.code == 6777006, "M2: IapError.code roundtrip")
         _expect(err.message == "Test cancellation", "M2: IapError.message roundtrip")
         # RefCounted objects are reference-counted, do not call free() on them.
+
+func _test_m3_runtime_types() -> void:
+    var classes := [
+        "IapPricingPhase", "IapStorefront", "IapOffer",
+        "IapProduct", "IapTransaction", "IapReceipt",
+    ]
+    for c in classes:
+        _expect(ClassDB.class_exists(c), "M3: " + c + " class missing")
+        if ClassDB.class_exists(c):
+            var inst = ClassDB.instantiate(c)
+            _expect(inst != null, "M3: " + c + " instantiation failed")
+            # RefCounted auto-frees; Resource too. No .free() calls.
