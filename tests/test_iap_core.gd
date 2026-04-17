@@ -10,6 +10,9 @@ func _init():
     _test_m2_enums_visible()
     _test_m2_iaperror_instantiable()
     _test_m3_runtime_types()
+    _test_m4_register_dict()
+    _test_m4_register_array()
+    _test_m4_register_duplicate_emits_error()
 
     if failures.is_empty():
         print("[godot-purchase:test] PASS (all milestones)")
@@ -75,3 +78,37 @@ func _test_m3_runtime_types() -> void:
             var inst = ClassDB.instantiate(c)
             _expect(inst != null, "M3: " + c + " instantiation failed")
             # RefCounted auto-frees; Resource too. No .free() calls.
+
+func _test_m4_register_dict() -> void:
+    var iap = ClassDB.instantiate("IapStore")
+    if iap == null:
+        failures.append("M4: IapStore instantiate failed")
+        return
+    # Use array for ref-capture in lambda (GDScript captures by value for plain vars)
+    var errors: Array = []
+    iap.error.connect(func(e): errors.append(e))
+    iap.register({"id": "pro", "type": 1, "platform": 0})  # NON_CONSUMABLE, APPLE_APPSTORE
+    _expect(errors.is_empty(), "M4: single-dict register triggered error (got " + str(errors.size()) + ")")
+    iap.free()
+
+func _test_m4_register_array() -> void:
+    var iap = ClassDB.instantiate("IapStore")
+    if iap == null: return
+    var errors: Array = []
+    iap.error.connect(func(e): errors.append(e))
+    iap.register([
+        {"id": "a", "type": 0, "platform": 0},
+        {"id": "b", "type": 0, "platform": 0},
+    ])
+    _expect(errors.is_empty(), "M4: array register triggered error (got " + str(errors.size()) + ")")
+    iap.free()
+
+func _test_m4_register_duplicate_emits_error() -> void:
+    var iap = ClassDB.instantiate("IapStore")
+    if iap == null: return
+    var errors: Array = []
+    iap.error.connect(func(e): errors.append(e))
+    iap.register({"id": "x", "type": 1, "platform": 0})
+    iap.register({"id": "x", "type": 1, "platform": 0})  # duplicate!
+    _expect(errors.size() == 1, "M4: duplicate should emit 1 error, got " + str(errors.size()))
+    iap.free()
