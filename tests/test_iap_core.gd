@@ -13,6 +13,9 @@ func _init():
     _test_m4_register_dict()
     _test_m4_register_array()
     _test_m4_register_duplicate_emits_error()
+    _test_m5_initialize_test_platform_not_implemented()
+    _test_m5_initialize_idempotent()
+    _test_m5_signals_exist()
 
     if failures.is_empty():
         print("[godot-purchase:test] PASS (all milestones)")
@@ -111,4 +114,39 @@ func _test_m4_register_duplicate_emits_error() -> void:
     iap.register({"id": "x", "type": 1, "platform": 0})
     iap.register({"id": "x", "type": 1, "platform": 0})  # duplicate!
     _expect(errors.size() == 1, "M4: duplicate should emit 1 error, got " + str(errors.size()))
+    iap.free()
+
+func _test_m5_initialize_test_platform_not_implemented() -> void:
+    var iap = ClassDB.instantiate("IapStore")
+    if iap == null: return
+    var got_setup_error := [false]
+    iap.error.connect(func(e):
+        if e and e.code == 6777001:  # SETUP
+            got_setup_error[0] = true
+    )
+    iap.initialize([4])  # 4 = TEST platform
+    _expect(got_setup_error[0], "M5: TEST platform should report SETUP error")
+    iap.free()
+
+func _test_m5_initialize_idempotent() -> void:
+    var iap = ClassDB.instantiate("IapStore")
+    if iap == null: return
+    var error_count := [0]
+    iap.error.connect(func(_e): error_count[0] += 1)
+    iap.initialize([4])  # TEST
+    var first_count: int = error_count[0]
+    iap.initialize([4])  # second call: no-op
+    _expect(error_count[0] == first_count, "M5: second initialize should be no-op")
+    iap.free()
+
+func _test_m5_signals_exist() -> void:
+    var iap = ClassDB.instantiate("IapStore")
+    if iap == null: return
+    _expect(iap.has_signal("store_ready"), "M5: store_ready signal missing")
+    _expect(iap.has_signal("receipts_ready"), "M5: receipts_ready signal missing")
+    _expect(iap.has_signal("product_updated"), "M5: product_updated signal missing")
+    _expect(iap.has_signal("initiated"), "M5: initiated signal missing")
+    _expect(iap.has_signal("pending"), "M5: pending signal missing")
+    _expect(iap.has_signal("approved"), "M5: approved signal missing")
+    _expect(iap.has_signal("finished"), "M5: finished signal missing")
     iap.free()
