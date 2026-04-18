@@ -16,6 +16,9 @@ func _init():
     _test_m5_initialize_test_platform_not_implemented()
     _test_m5_initialize_idempotent()
     _test_m5_signals_exist()
+    _test_m6_order_before_init()
+    _test_m6_order_null_offer()
+    _test_m6_get_product_empty()
 
     if failures.is_empty():
         print("[godot-purchase:test] PASS (all milestones)")
@@ -149,4 +152,41 @@ func _test_m5_signals_exist() -> void:
     _expect(iap.has_signal("pending"), "M5: pending signal missing")
     _expect(iap.has_signal("approved"), "M5: approved signal missing")
     _expect(iap.has_signal("finished"), "M5: finished signal missing")
+    iap.free()
+
+func _test_m6_order_before_init() -> void:
+    var iap = ClassDB.instantiate("IapStore")
+    if iap == null: return
+    var got_error := [false]
+    iap.error.connect(func(e):
+        if e and e.code == 6777008:  # PAYMENT_NOT_ALLOWED
+            got_error[0] = true
+    )
+    var offer = ClassDB.instantiate("IapOffer")
+    offer.product_id = "pro_unlock"
+    offer.platform = 0  # APPLE_APPSTORE
+    var ret = iap.order(offer)
+    _expect(ret != null, "M6: order before init should return error")
+    _expect(got_error[0], "M6: order before init should emit PAYMENT_NOT_ALLOWED")
+    iap.free()
+
+func _test_m6_order_null_offer() -> void:
+    var iap = ClassDB.instantiate("IapStore")
+    if iap == null: return
+    var got_error := [false]
+    iap.error.connect(func(e):
+        if e and e.code == 6777008:  # PAYMENT_NOT_ALLOWED
+            got_error[0] = true
+    )
+    var ret = iap.order(null)
+    _expect(ret != null, "M6: order(null) should return error")
+    _expect(got_error[0], "M6: order(null) should emit PAYMENT_NOT_ALLOWED")
+    iap.free()
+
+func _test_m6_get_product_empty() -> void:
+    var iap = ClassDB.instantiate("IapStore")
+    if iap == null: return
+    # Before init, get_product should return null (no adapters loaded).
+    var p = iap.get_product("pro_unlock", -1)
+    _expect(p == null, "M6: get_product before init should return null")
     iap.free()
