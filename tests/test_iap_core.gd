@@ -19,6 +19,8 @@ func _init():
     _test_m6_order_before_init()
     _test_m6_order_null_offer()
     _test_m6_get_product_empty()
+    _test_m7_order_invalid_product()
+    _test_m7_error_to_string_format()
 
     if failures.is_empty():
         print("[godot-purchase:test] PASS (all milestones)")
@@ -190,3 +192,37 @@ func _test_m6_get_product_empty() -> void:
     var p = iap.get_product("pro_unlock", -1)
     _expect(p == null, "M6: get_product before init should return null")
     iap.free()
+
+func _test_m7_order_invalid_product() -> void:
+    var iap = ClassDB.instantiate("IapStore")
+    if iap == null: return
+    # Initialize with TEST platform — emits SETUP error (expected, ignore)
+    iap.initialize([4])
+
+    var got_payment_error := [false]
+    iap.error.connect(func(e):
+        if e and e.code == 6777008:  # PAYMENT_NOT_ALLOWED
+            got_payment_error[0] = true
+    )
+
+    # Order on TEST platform — no adapter registered for TEST, so PAYMENT_NOT_ALLOWED
+    var offer = ClassDB.instantiate("IapOffer")
+    offer.product_id = "nonexistent"
+    offer.platform = 4  # TEST — no adapter is ever created for this
+    var ret = iap.order(offer)
+    _expect(ret != null, "M7: order on unregistered platform should return error")
+    _expect(got_payment_error[0], "M7: should emit PAYMENT_NOT_ALLOWED for unregistered platform")
+    iap.free()
+
+func _test_m7_error_to_string_format() -> void:
+    var err = ClassDB.instantiate("IapError")
+    if err == null: return
+    err.code = 6777006  # PAYMENT_CANCELLED
+    err.message = "User cancelled"
+    err.platform = 0  # APPLE_APPSTORE
+    err.product_id = "pro_unlock"
+    var s: String = str(err._to_string())
+    _expect(s.contains("godot-purchase:error"), "M7: error string should contain 'godot-purchase:error'")
+    _expect(s.contains("6777006"), "M7: error string should contain error code")
+    _expect(s.contains("APPLE_APPSTORE"), "M7: error string should contain platform name")
+    _expect(s.contains("pro_unlock"), "M7: error string should contain product_id")
