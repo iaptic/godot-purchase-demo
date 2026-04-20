@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="IapCatalog" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://addons/godot-purchase/iap_catalog.gd" id="1_cat"]
+[ext_resource type="Script" path="res://addons/godot-purchase/iap_catalog_entry.gd" id="2_entry"]
+
+[sub_resource type="Resource" id="entry1"]
+script = ExtResource("2_entry")
+id = "pro_unlock"
+type = 1
+platforms = Array[int]([0])
+group = ""
+test_title = ""
+test_description = ""
+
+[resource]
+script = ExtResource("1_cat")
+entries = Array[IapCatalogEntry]([SubResource("entry1")])
