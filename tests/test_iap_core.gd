@@ -38,7 +38,8 @@ func _expect(condition: bool, label: String) -> void:
 func _test_autoload_boots() -> void:
     # Regression for the IapStore native/autoload name-collision (FOV-469).
     # Native class is _IapStore; the autoload shim iap_store.gd extends it and is
-    # registered as `IapStore`. If the collision returns, load() returns null here.
+    # registered as `IapStore`. Verifies the script path (load+new) AND the real boot
+    # path (the autoload singleton + its inherited enum scope), per reviewer requirement.
     var script = load("res://addons/godot-purchase/iap_store.gd")
     _expect(script != null, "AUTOLOAD: iap_store.gd failed to load (native/autoload name collision?)")
     if script:
@@ -46,6 +47,10 @@ func _test_autoload_boots() -> void:
         _expect(inst != null, "AUTOLOAD: iap_store.gd failed to instantiate")
         if inst:
             inst.free()
+    # The user-facing enum form must resolve through the autoload singleton — the real
+    # boot path a game uses (not ClassDB). Parse-canary: if the collision returns this
+    # line fails to resolve and the suite errors out instead of false-passing.
+    _expect(IapStore.Platform.APPLE_APPSTORE == 0, "AUTOLOAD: IapStore.Platform.APPLE_APPSTORE must resolve via the singleton")
 
 func _test_m1_class_loaded() -> void:
     _expect(ClassDB.class_exists("_IapStore"), "M1: _IapStore native class missing")
