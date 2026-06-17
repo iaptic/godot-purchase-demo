@@ -6,6 +6,7 @@ var failures: Array[String] = []
 
 func _init():
     print("[godot-purchase:test] phase-4 core flow smoke tests")
+    _test_autoload_boots()
     _test_m1_class_loaded()
     _test_m2_enums_visible()
     _test_m2_iaperror_instantiable()
@@ -34,33 +35,27 @@ func _expect(condition: bool, label: String) -> void:
     if not condition:
         failures.append(label)
 
+func _test_autoload_boots() -> void:
+    # Regression for the IapStore native/autoload name-collision (FOV-469).
+    # Native class is _IapStore; the autoload shim iap_store.gd extends it and is
+    # registered as `IapStore`. If the collision returns, load() returns null here.
+    var script = load("res://addons/godot-purchase/iap_store.gd")
+    _expect(script != null, "AUTOLOAD: iap_store.gd failed to load (native/autoload name collision?)")
+    if script:
+        var inst = script.new()
+        _expect(inst != null, "AUTOLOAD: iap_store.gd failed to instantiate")
+        if inst:
+            inst.free()
+
 func _test_m1_class_loaded() -> void:
-    _expect(ClassDB.class_exists("IapStore"), "M1: IapStore class missing")
+    _expect(ClassDB.class_exists("_IapStore"), "M1: _IapStore native class missing")
 
 func _test_m2_enums_visible() -> void:
-    # SwiftGodot exposes nested enums as integer constants on the class.
-    # The exact naming pattern may vary — check with ClassDB.class_has_integer_constant.
-    # Try both "APPLE_APPSTORE" and "Platform_APPLE_APPSTORE" patterns.
-    var has_enum := ClassDB.class_has_integer_constant("IapStore", "APPLE_APPSTORE") or \
-                    ClassDB.class_has_integer_constant("IapStore", "Platform.APPLE_APPSTORE") or \
-                    ClassDB.class_has_integer_constant("IapStore", "Platform_APPLE_APPSTORE")
-    _expect(has_enum, "M2: IapStore.Platform.APPLE_APPSTORE constant not found (tried 3 naming patterns)")
-
-    # Document the naming pattern: SwiftGodot registers enum cases as flat constants
-    # on the class (no prefix). e.g. IapStore.APPLE_APPSTORE, not IapStore.Platform_APPLE_APPSTORE.
-    # Note: enum case names must be unique across all enums on a class to avoid collisions.
-
-    # If we found it, also verify the ErrorCode value.
-    if ClassDB.class_has_integer_constant("IapStore", "PAYMENT_CANCELLED"):
-        _expect(
-            ClassDB.class_get_integer_constant("IapStore", "PAYMENT_CANCELLED") == 6777006,
-            "M2: PAYMENT_CANCELLED has wrong value"
-        )
-    elif ClassDB.class_has_integer_constant("IapStore", "ErrorCode_PAYMENT_CANCELLED"):
-        _expect(
-            ClassDB.class_get_integer_constant("IapStore", "ErrorCode_PAYMENT_CANCELLED") == 6777006,
-            "M2: ErrorCode_PAYMENT_CANCELLED has wrong value"
-        )
+    # SwiftGodot exposes nested enum cases as flat integer constants on the class.
+    _expect(ClassDB.class_has_integer_constant("_IapStore", "APPLE_APPSTORE"), "M2: _IapStore.APPLE_APPSTORE constant missing")
+    _expect(ClassDB.class_get_integer_constant("_IapStore", "APPLE_APPSTORE") == 0, "M2: APPLE_APPSTORE should == 0")
+    if ClassDB.class_has_integer_constant("_IapStore", "PAYMENT_CANCELLED"):
+        _expect(ClassDB.class_get_integer_constant("_IapStore", "PAYMENT_CANCELLED") == 6777006, "M2: PAYMENT_CANCELLED has wrong value")
 
 func _test_m2_iaperror_instantiable() -> void:
     _expect(ClassDB.class_exists("IapError"), "M2: IapError class missing")
@@ -88,9 +83,9 @@ func _test_m3_runtime_types() -> void:
             # RefCounted auto-frees; Resource too. No .free() calls.
 
 func _test_m4_register_dict() -> void:
-    var iap = ClassDB.instantiate("IapStore")
+    var iap = ClassDB.instantiate("_IapStore")
     if iap == null:
-        failures.append("M4: IapStore instantiate failed")
+        failures.append("M4: _IapStore instantiate failed")
         return
     # Use array for ref-capture in lambda (GDScript captures by value for plain vars)
     var errors: Array = []
@@ -100,7 +95,7 @@ func _test_m4_register_dict() -> void:
     iap.free()
 
 func _test_m4_register_array() -> void:
-    var iap = ClassDB.instantiate("IapStore")
+    var iap = ClassDB.instantiate("_IapStore")
     if iap == null: return
     var errors: Array = []
     iap.error.connect(func(e): errors.append(e))
@@ -112,7 +107,7 @@ func _test_m4_register_array() -> void:
     iap.free()
 
 func _test_m4_register_duplicate_emits_error() -> void:
-    var iap = ClassDB.instantiate("IapStore")
+    var iap = ClassDB.instantiate("_IapStore")
     if iap == null: return
     var errors: Array = []
     iap.error.connect(func(e): errors.append(e))
@@ -122,7 +117,7 @@ func _test_m4_register_duplicate_emits_error() -> void:
     iap.free()
 
 func _test_m5_initialize_test_platform_not_implemented() -> void:
-    var iap = ClassDB.instantiate("IapStore")
+    var iap = ClassDB.instantiate("_IapStore")
     if iap == null: return
     var got_setup_error := [false]
     iap.error.connect(func(e):
@@ -134,7 +129,7 @@ func _test_m5_initialize_test_platform_not_implemented() -> void:
     iap.free()
 
 func _test_m5_initialize_idempotent() -> void:
-    var iap = ClassDB.instantiate("IapStore")
+    var iap = ClassDB.instantiate("_IapStore")
     if iap == null: return
     var error_count := [0]
     iap.error.connect(func(_e): error_count[0] += 1)
@@ -145,7 +140,7 @@ func _test_m5_initialize_idempotent() -> void:
     iap.free()
 
 func _test_m5_signals_exist() -> void:
-    var iap = ClassDB.instantiate("IapStore")
+    var iap = ClassDB.instantiate("_IapStore")
     if iap == null: return
     _expect(iap.has_signal("store_ready"), "M5: store_ready signal missing")
     _expect(iap.has_signal("receipts_ready"), "M5: receipts_ready signal missing")
@@ -157,7 +152,7 @@ func _test_m5_signals_exist() -> void:
     iap.free()
 
 func _test_m6_order_before_init() -> void:
-    var iap = ClassDB.instantiate("IapStore")
+    var iap = ClassDB.instantiate("_IapStore")
     if iap == null: return
     var got_error := [false]
     iap.error.connect(func(e):
@@ -173,7 +168,7 @@ func _test_m6_order_before_init() -> void:
     iap.free()
 
 func _test_m6_order_null_offer() -> void:
-    var iap = ClassDB.instantiate("IapStore")
+    var iap = ClassDB.instantiate("_IapStore")
     if iap == null: return
     var got_error := [false]
     iap.error.connect(func(e):
@@ -186,7 +181,7 @@ func _test_m6_order_null_offer() -> void:
     iap.free()
 
 func _test_m6_get_product_empty() -> void:
-    var iap = ClassDB.instantiate("IapStore")
+    var iap = ClassDB.instantiate("_IapStore")
     if iap == null: return
     # Before init, get_product should return null (no adapters loaded).
     var p = iap.get_product("pro_unlock", -1)
@@ -194,7 +189,7 @@ func _test_m6_get_product_empty() -> void:
     iap.free()
 
 func _test_m7_order_invalid_product() -> void:
-    var iap = ClassDB.instantiate("IapStore")
+    var iap = ClassDB.instantiate("_IapStore")
     if iap == null: return
     # Initialize with TEST platform — emits SETUP error (expected, ignore)
     iap.initialize([4])

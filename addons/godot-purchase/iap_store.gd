@@ -1,7 +1,8 @@
-# iap_store.gd — autoload shim wrapping the native IapStore class.
-# Project Settings → Autoload → registers this script as `IapStore`.
+# iap_store.gd — autoload shim wrapping the native _IapStore class.
+# Registered as autoload `IapStore` in project.godot. The native Swift class is
+# `_IapStore` (internal) to avoid a global-name collision with this autoload.
 # Provides default arguments that SwiftGodot @Callable can't express.
-extends IapStore
+extends _IapStore
 
 func order(offer: IapOffer, additional_data: Dictionary = {}) -> IapError:
 	return super.order(offer)
