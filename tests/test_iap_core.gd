@@ -56,11 +56,16 @@ func _test_m1_class_loaded() -> void:
     _expect(ClassDB.class_exists("_IapStore"), "M1: _IapStore native class missing")
 
 func _test_m2_enums_visible() -> void:
-    # SwiftGodot exposes nested enum cases as flat integer constants on the class.
-    _expect(ClassDB.class_has_integer_constant("_IapStore", "APPLE_APPSTORE"), "M2: _IapStore.APPLE_APPSTORE constant missing")
+    # SwiftGodot binds nested enums both ways: as flat integer constants AND as a scoped
+    # namespace. Assert both — the scoped form (IapStore.Platform.X) is the documented
+    # user contract (phase-3 spec §3.2) and must resolve through the autoload singleton.
+    _expect(ClassDB.class_has_integer_constant("_IapStore", "APPLE_APPSTORE"), "M2: _IapStore.APPLE_APPSTORE flat constant missing")
     _expect(ClassDB.class_get_integer_constant("_IapStore", "APPLE_APPSTORE") == 0, "M2: APPLE_APPSTORE should == 0")
     if ClassDB.class_has_integer_constant("_IapStore", "PAYMENT_CANCELLED"):
         _expect(ClassDB.class_get_integer_constant("_IapStore", "PAYMENT_CANCELLED") == 6777006, "M2: PAYMENT_CANCELLED has wrong value")
+    # Scoped form via the autoload singleton (the spec API), not just the flat constant:
+    _expect(IapStore.Platform.APPLE_APPSTORE == 0, "M2: scoped IapStore.Platform.APPLE_APPSTORE must resolve via the autoload")
+    _expect(IapStore.ErrorCode.PAYMENT_CANCELLED == 6777006, "M2: scoped IapStore.ErrorCode.PAYMENT_CANCELLED must resolve via the autoload")
 
 func _test_m2_iaperror_instantiable() -> void:
     _expect(ClassDB.class_exists("IapError"), "M2: IapError class missing")
