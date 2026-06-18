@@ -99,7 +99,7 @@ The hard-#4 ids are `demo_weekly_basic` and `one_token`.
 |---|---|---|
 | `--target` | `macos` | `macos` only in P0. `ios` (P1, Godot ≥ 4.7 dev3/RC) and `android` (P2, `GooglePlayAdapter` + native-build path) error as not-implemented. Named `--target` (not `--platform`) to avoid colliding with Godot's own `--platform` export flag. |
 | `--no-build` | off | Reuse the already-built dylib; don't `swift build` if it is missing. |
-| `--keep-running` | off | Keep the capture log + temp dir at the end (otherwise the EXIT trap cleans them). |
+| `--keep-running` | off | Leave godot running after the capture window (don't kill it), and keep the capture log + temp dir for inspection. Per spec §8 — for poking the live app while iterating. |
 | `--timeout` | `30` | Seconds to capture after launch before stopping godot. |
 
 ## Environment
@@ -109,6 +109,7 @@ The hard-#4 ids are `demo_weekly_basic` and `one_token`.
 | `GOD_SMOKE_APPLE_VALIDITY` | `hard` | `soft` demotes #4 (known-good product `valid`) to a non-failing note. Use it when iterating offline or on CI, where the StoreKit sandbox fetch (`Product.products(for:)`) can intermittently return empty. |
 | `GODOT` | `godot` | Path to the Godot binary. |
 | `SWIFT` | `swift` | Path to the Swift binary (only used to build the dylib if missing). |
+| `PLUGIN_DIR` | auto | Sibling plugin repo (used only to build the dylib if missing). Auto-probes both `../godot-plugin-purchase` (local) and `../godot-plugin-purchases` (the GitHub clone name); override if your checkout lives elsewhere. |
 
 `GOD_SMOKE_CATALOG` is set **by the script** (don't pass it yourself) to point
 `shop.gd` at `iap_catalog.smoke.tres`.

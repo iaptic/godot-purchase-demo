@@ -47,7 +47,16 @@ set -uo pipefail
 # ─── configuration ───────────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DEMO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-PLUGIN_DIR="$(cd "$DEMO_DIR/../godot-plugin-purchase" 2>/dev/null && pwd)"
+# The sibling plugin dir: env-overridable. The local checkout is
+# godot-plugin-purchase (singular), but the GitHub repo is
+# godot-plugin-purchases (plural) — probe both so a fresh clone resolves.
+_plugin_dir_for() {  # $1 = demo dir → plugin dir path (empty if none found)
+  local _d
+  for _d in "$1/../godot-plugin-purchase" "$1/../godot-plugin-purchases"; do
+    [ -d "$_d/Sources" ] && { ( cd "$_d" && pwd ); return; }
+  done
+}
+PLUGIN_DIR="${PLUGIN_DIR:-$(_plugin_dir_for "$DEMO_DIR")}"
 GODOT="${GODOT:-godot}"
 SWIFT="${SWIFT:-swift}"
 DYLIB_REL="addons/godot-purchase/bin/libgodot-purchase.dylib"
@@ -141,9 +150,11 @@ ensure_macos() {
   [ "$(uname -m)" = "arm64" ] || { warn "host is $(uname -m), not arm64 — the .gdextension declares macos.arm64 only"; return 1; }
   command -v "$SWIFT" >/dev/null 2>&1 || { warn "swift not found on PATH (override with SWIFT=...)"; return 1; }
   command -v "$GODOT" >/dev/null 2>&1 || { warn "godot not found on PATH (override with GODOT=...)"; return 1; }
+  # Presence is hard (above); version is a soft warn on purpose — the plugin
+  # targets the 4.6 line, but 4.6.x patches and 4.7 should still load the
+  # arm64 dylib, so the run isn't gated on an exact version.
   local ver; ver="$("$GODOT" --version 2>/dev/null)"
   [[ "$ver" == 4.6* ]] || warn "godot is '$ver', not 4.6.x — tested against 4.6.stable"
-
   # The macOS dylib is gitignored; fresh clones / CI don't have it. If absent,
   # build it from the sibling plugin repo and copy it into bin/.
   local dylib="$DEMO_DIR/$DYLIB_REL"
@@ -184,6 +195,13 @@ run_macos() {
     sleep 1
     elapsed=$((elapsed+1))
   done
+  # --keep-running (spec §8: "don't kill sim/app at end"): leave godot alive so
+  # a dev can poke the live app, and keep the temp dir + log. The EXIT trap
+  # also skips cleanup when KEEP=1, so the process isn't reaped on exit.
+  if [ $KEEP -eq 1 ]; then
+    info "capture window done — godot left running (--keep-running); log at $LOG"
+    return 0
+  fi
   kill "$GODOT_PID" 2>/dev/null
   wait "$GODOT_PID" 2>/dev/null; GODOT_EXIT=$?
   GODOT_PID=""
