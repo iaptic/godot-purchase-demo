@@ -4,7 +4,11 @@ extends Node
 func _ready():
 	IapStore.approved.connect(_on_approved)
 	IapStore.error.connect(_on_error)
-	IapStore.register(preload("res://iap_catalog.tres"))
+	# The smoke harness (scripts/smoke-test.sh) points GOD_SMOKE_CATALOG at the
+	# known-good sandbox catalog (iap_catalog.smoke.tres); the quickstart default
+	# is pro_unlock (iap_catalog.tres).
+	var smoke := OS.get_environment("GOD_SMOKE_CATALOG")
+	IapStore.register(load(smoke) if smoke != "" else preload("res://iap_catalog.tres"))
 	IapStore.initialize([])  # default_platform() picks APPLE_APPSTORE on macOS/iOS
 
 func _on_buy_pressed():
