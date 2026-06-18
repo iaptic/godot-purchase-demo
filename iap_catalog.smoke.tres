@@ -1,0 +1,40 @@
+[gd_resource type="Resource" script_class="IapCatalog" load_steps=6 format=3]
+
+[ext_resource type="Script" path="res://addons/godot-purchase/iap_catalog.gd" id="1_cat"]
+[ext_resource type="Script" path="res://addons/godot-purchase/iap_catalog_entry.gd" id="2_entry"]
+
+; CDV known-good sandbox products under bundle cc.fovea.subsdemo (FOV-478).
+; Hard-#4 targets: demo_weekly_basic + one_token (CDV goodid_for hard-asserts both for iOS).
+; monthly_with_intro is SOFT — FOV-478 confirms it loads but not a hard-confirmed `valid`.
+; Consumed only by the smoke harness (P0-4); the demo's quickstart uses iap_catalog.tres (pro_unlock).
+
+[sub_resource type="Resource" id="entry_weekly"]
+script = ExtResource("2_entry")
+id = "demo_weekly_basic"
+type = 2
+platforms = Array[int]([0])
+group = ""
+test_title = ""
+test_description = ""
+
+[sub_resource type="Resource" id="entry_monthly"]
+script = ExtResource("2_entry")
+id = "monthly_with_intro"
+type = 2
+platforms = Array[int]([0])
+group = ""
+test_title = ""
+test_description = ""
+
+[sub_resource type="Resource" id="entry_token"]
+script = ExtResource("2_entry")
+id = "one_token"
+type = 0
+platforms = Array[int]([0])
+group = ""
+test_title = ""
+test_description = ""
+
+[resource]
+script = ExtResource("1_cat")
+entries = Array[IapCatalogEntry]([SubResource("entry_weekly"), SubResource("entry_monthly"), SubResource("entry_token")])
