@@ -4,6 +4,9 @@
 # Provides default arguments that SwiftGodot @Callable can't express.
 extends _IapStore
 
+func _ready() -> void:
+	print("[godot-purchase:boot] autoload ready")
+
 func order(offer: IapOffer, additional_data: Dictionary = {}) -> IapError:
 	return super.order(offer)
 
