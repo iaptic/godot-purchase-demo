@@ -4,3 +4,11 @@ compatibility_minimum = 4.2
 
 [libraries]
 macos.arm64 = "res://addons/godot-purchase/bin/libgodot-purchase.dylib"
+ios.arm64 = "res://addons/godot-purchase/bin/libgodot-purchase.a"
+
+[dependencies]
+# SwiftGodot is statically linked into the .a (SwiftGodotStatic), so no
+# SwiftGodot.framework dependency. System frameworks (StoreKit, Foundation,
+# UIKit, Metal, …) auto-link via LC_LINKER_OPTION load commands embedded in
+# the archive objects. Swift runtime ships in the OS on iOS 17+.
+ios.arm64 = {}
