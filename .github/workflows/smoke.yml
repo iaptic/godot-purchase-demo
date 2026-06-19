@@ -125,20 +125,3 @@ jobs:
           # = #1–#3). The dylib is already in bin/, so the script skips its own
           # build and goes straight to launch + capture + assert.
           scripts/smoke-test.sh --target macos
-
-      - name: Diagnose smoke failure (dump raw godot output)
-        if: failure()
-        run: |
-          set +e
-          diaglog="$RUNNER_TEMP/godot-diag.log"
-          echo "Re-launching godot directly (same flags as the script) for 12s..."
-          GOD_SMOKE_CATALOG="res://iap_catalog.smoke.tres" \
-            "$GODOT" --path . --verbose >"$diaglog" 2>&1 &
-          gpid=$!
-          sleep 12
-          kill "$gpid" 2>/dev/null
-          wait "$gpid" 2>/dev/null
-          echo "===== godot raw output ($(wc -l < "$diaglog" | tr -d ' ') lines) ====="
-          cat "$diaglog"
-          echo "===== grep: markers / errors / display / extension ====="
-          grep -nEi "godot-purchase|autoload|initialize|adapter|products loaded|displayserver|headless|display|error|warning|extension|\.dylib|cannot|fail" "$diaglog" | head -60
