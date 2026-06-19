@@ -53,18 +53,20 @@ jobs:
       - name: Checkout demo
         uses: actions/checkout@v4
 
-      # The plugin repo is private; the default GITHUB_TOKEN is scoped to this
-      # repo only. Provision a demo-repo secret GODOT_PLUGIN_REPO_TOKEN with
-      # read access to iaptic/godot-plugin-purchases — a fine-grained read-only
-      # PAT on both repos (or, more secure, a read-only deploy key on the plugin
-      # repo used via the `ssh-key` input instead of `token`). Until it exists
-      # this step 404s; see FOV-560.
+      # The plugin repo (iaptic/godot-plugin-purchases) is private; the default
+      # GITHUB_TOKEN is scoped to this repo only. We clone it over SSH with a
+      # read-only deploy key — least-privilege (single repo, no API scope, not
+      # user-bound), per SACompliance/Reviewer review of FOV-560. Provision a
+      # demo-repo Actions secret GODOT_PLUGIN_REPO_SSH_KEY holding the private
+      # half of an ed25519 keypair whose public half is a read-only deploy key
+      # on iaptic/godot-plugin-purchases (Allow write access OFF). Until it
+      # exists this step fails at checkout; see FOV-560.
       - name: Checkout plugin (private sibling repo)
         uses: actions/checkout@v4
         with:
           repository: iaptic/godot-plugin-purchases
           path: godot-plugin-purchases
-          token: ${{ secrets.GODOT_PLUGIN_REPO_TOKEN }}
+          ssh-key: ${{ secrets.GODOT_PLUGIN_REPO_SSH_KEY }}
 
       - name: Install Godot ${{ env.GODOT_VERSION }}
         run: |

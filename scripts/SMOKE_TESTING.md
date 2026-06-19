@@ -153,6 +153,8 @@ If the known-good ids change, update `GOODIDS` in `scripts/smoke-test.sh`.
 - **P2 — Android** (gated on `GooglePlayAdapter` + a resolved native-build
   path): `godot --export-release Android → apk → adb install/launch →
   adb logcat -s Godot:*`, `assert_markers` for `--target android`.
-- **P3 — CI**: macOS leg on a pinned `macos-15-arm64` (or `macos-26-arm64`)
-  runner with `GOD_SMOKE_APPLE_VALIDITY=soft` (always-green = #1–#3); hard #4 on
-  a schedule / self-hosted host.
+- **P3 — CI**: macOS leg on a pinned `macos-15` (or `macos-26`) runner
+  (the bare `macos-NN` label *is* the Apple-Silicon image; there is no
+  `-arm64` suffix — `macos-15-arm64` is an invalid label, and `-intel` is
+  x86_64) with `GOD_SMOKE_APPLE_VALIDITY=soft` (always-green = #1–#3); hard #4
+  on a schedule / self-hosted host.
