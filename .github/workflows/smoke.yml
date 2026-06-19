@@ -10,11 +10,14 @@
 # runners, so a hard #4 would red a working tree. "Always-green" = #1–#3;
 # hard #4 is P3-4 (schedule / self-hosted host).
 #
-# Why the runner is pinned to a versioned macOS label (never the rolling
-# `latest` label): the .gdextension ships macos.arm64 only, so an Intel image
-# cannot load the dylib; and the rolling macOS label is mid-migration to
-# macOS 26 (June 15–July 15 2026, arm64-only image), so it is unstable in
-# that window. The bare `macos-NN` label is the Apple-Silicon image.
+# Why the runner is `macos-26` (not macos-15, not the rolling `latest` label):
+# the pinned SwiftGodot revision uses `String.utf8Span` (a macOS 26 SDK API,
+# gated `#available(macOS 26.0, *)` in EditorInterop.swift), so `swift build`
+# needs Xcode 26 / the macOS 26 SDK. macos-15's Xcode 16.x ships only the
+# macOS 15 SDK → "value of type 'String' has no member 'utf8Span'" (CI run
+# 27841842598). macos-26's default Xcode is 26.5 (Swift 6.3, same as the GODGD
+# build host). The bare `macos-NN` label is the Apple-Silicon (arm64) image,
+# which loads the macos.arm64 dylib; `macos-NN-intel` is x86_64 and cannot.
 name: smoke
 
 on:
@@ -41,13 +44,15 @@ env:
 
 jobs:
   macos:
-    # GitHub macOS labels carry no "-arm64" suffix: the bare `macos-NN` label
-    # IS arm64 (Apple Silicon), and `macos-NN-intel` is x86_64. Our .gdextension
-    # ships macos.arm64 only, so an Intel image cannot load the dylib. `macos-15`
-    # is version-pinned (never the rolling `latest` label, unstable during the
-    # June–July 2026 macOS-26 migration). (FOV-560 originally wrote
-    # "macos-15-arm64" — that label does not exist; actionlint rejects it.)
-    runs-on: macos-15
+    # `macos-26` (not macos-15): the pinned SwiftGodot needs the macOS 26 SDK
+    # (String.utf8Span; macos-15's Xcode 16.x lacks it → build error). macos-26's
+    # default Xcode is 26.5 (Swift 6.3, matches the GODGD build host). The bare
+    # `macos-NN` label is the Apple-Silicon (arm64) image — there is no
+    # `-arm64` suffix (`macos-NN-intel` is x86_64) — which loads the
+    # macos.arm64 dylib. Version-pinned, never the rolling `latest` label.
+    # (FOV-560 originally wrote "macos-15-arm64" — that label does not exist;
+    # actionlint rejects it.)
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - name: Checkout demo
