@@ -29,7 +29,7 @@ Exit code is `0` only if every selected target passed the **hard** assertions.
 
 For `--target macos` the script:
 
-1. **Host precheck** — `arm64` + `swift` + `godot` (4.6) on PATH, and
+1. **Host precheck** — `arm64` + `swift` + `godot` (4.7) on PATH, and
    `addons/godot-purchase/bin/libgodot-purchase.dylib` present. The dylib is
    gitignored; if absent the script builds it (`swift build` from the sibling
    `../godot-plugin-purchase`) and copies it into `bin/`. **No export templates

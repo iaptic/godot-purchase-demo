@@ -36,7 +36,7 @@
 #
 # Prerequisites (host precheck runs in the script):
 #   - macOS on arm64 (the .gdextension ships macos.arm64 only).
-#   - swift + godot (4.6) on PATH (override with SWIFT= / GODOT=).
+#   - swift + godot (4.7) on PATH (override with SWIFT= / GODOT=).
 #   - addons/godot-purchase/bin/libgodot-purchase.dylib present. It is
 #     gitignored — if absent, the script builds it (swift build from
 #     ../godot-plugin-purchase) and copies it into bin/. No export templates
@@ -150,11 +150,11 @@ ensure_macos() {
   [ "$(uname -m)" = "arm64" ] || { warn "host is $(uname -m), not arm64 — the .gdextension declares macos.arm64 only"; return 1; }
   command -v "$SWIFT" >/dev/null 2>&1 || { warn "swift not found on PATH (override with SWIFT=...)"; return 1; }
   command -v "$GODOT" >/dev/null 2>&1 || { warn "godot not found on PATH (override with GODOT=...)"; return 1; }
-  # Presence is hard (above); version is a soft warn on purpose — the plugin
-  # targets the 4.6 line, but 4.6.x patches and 4.7 should still load the
-  # arm64 dylib, so the run isn't gated on an exact version.
+  # Presence is hard (above); version is a soft warn on purpose — the demo
+  # targets the 4.7 line (P1-1, FOV-559), but 4.7.x patches should still load
+  # the arm64 dylib, so the run isn't gated on an exact version.
   local ver; ver="$("$GODOT" --version 2>/dev/null)"
-  [[ "$ver" == 4.6* ]] || warn "godot is '$ver', not 4.6.x — tested against 4.6.stable"
+  [[ "$ver" == 4.7* ]] || warn "godot is '$ver', not 4.7.x — tested against 4.7.stable"
   # The macOS dylib is gitignored; fresh clones / CI don't have it. If absent,
   # build it from the sibling plugin repo and copy it into bin/.
   local dylib="$DEMO_DIR/$DYLIB_REL"
