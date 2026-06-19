@@ -103,6 +103,21 @@ jobs:
           cp godot-plugin-purchases/.build/arm64-apple-macosx/debug/libgodot-purchase.dylib \
              addons/godot-purchase/bin/
 
+      - name: Import project (register GDExtension)
+        run: |
+          set -euo pipefail
+          # Godot 4.x loads GDExtensions from .godot/extension_list.cfg, written
+          # by an editor/filesystem scan — a plain `--path` run does NOT scan
+          # for .gdextension files. A fresh checkout has no .godot/ (gitignored),
+          # so without this step the plugin dylib is never discovered and its
+          # native classes (_IapStore, IapCatalogEntry, …) stay unregistered →
+          # the autoload fails to parse ("Could not find base class _IapStore")
+          # and no boot markers fire. --headless --import runs the scan + import
+          # to completion and writes the cache. Headless is fine here: we only
+          # need the cache, not the AppleAdapter (the smoke run below is the
+          # non-headless one).
+          "$GODOT" --headless --import --path .
+
       - name: Run macOS smoke gate
         run: |
           set -euo pipefail
