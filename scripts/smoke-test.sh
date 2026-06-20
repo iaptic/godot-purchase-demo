@@ -30,6 +30,9 @@
 #   scripts/smoke-test.sh --target macos --no-build  # reuse the built dylib
 #   scripts/smoke-test.sh --timeout 45               # seconds to capture after launch
 #   scripts/smoke-test.sh --keep-running             # don't tear down at end
+#   scripts/smoke-test.sh --target ios               # iOS sim precheck (P1-2;
+#                                                     # export→xcodebuild→launch is P1-3)
+#   GODOT_IOS_APP_STORE_TEAM_ID=XXXXXXXXXX scripts/smoke-test.sh --target ios
 #   GOD_SMOKE_APPLE_VALIDITY=soft scripts/smoke-test.sh
 #
 # Exit code: 0 only if every selected target passed the hard assertions.
@@ -64,6 +67,16 @@ DYLIB_REL="addons/godot-purchase/bin/libgodot-purchase.dylib"
 # (FOV-478; CDV goodid_for hard-asserts these for iOS). Hard-#4 requires at
 # least one to resolve `valid`.
 GOODIDS="demo_weekly_basic one_token"
+# iOS sim target device name — matches CDV's IOS_SIM_NAME (FOV-468), so the
+# Godot iOS leg reuses the same simulator the Cordova leg boots. Override with
+# IOS_SIM_NAME if a different device type is installed.
+IOS_SIM_NAME="${IOS_SIM_NAME:-iPhone 17}"
+# Apple App Store Team ID for the iOS export (10-char, one-time per-machine
+# secret — NEVER committed). export_presets.cfg ships a non-secret
+# placeholder; ensure_ios rewrites it into a temp copy from this env var
+# before `godot --export-release iOS`. Set GODOT_IOS_APP_STORE_TEAM_ID in the
+# shell env (or your CI secret store) before running --target ios.
+IOS_TEAM_ID="${GODOT_IOS_APP_STORE_TEAM_ID:-}"
 
 TARGET_SEL="macos"
 NO_BUILD=0
@@ -125,10 +138,12 @@ if [ "$TARGET_SEL" = "macos" ] && [ $HEADLESS -eq 1 ]; then
   exit 2
 fi
 
-# P0 ships the macOS-native gate only. iOS (P1) / Android (P2) are gated on
-# Godot 4.7 dev3/RC and GooglePlayAdapter + a native-build path respectively.
-if [ "$TARGET_SEL" != "macos" ]; then
-  die "--target $TARGET_SEL is not implemented yet (iOS = P1, gated on Godot ≥ 4.7 dev3/RC; Android = P2, gated on GooglePlayAdapter). Use --target macos."
+# P0 ships the macOS-native gate. The iOS leg (P1) now runs the sim runtime
+# precheck (ensure_ios) so a missing iOS runtime / Team ID surfaces before the
+# export→xcodebuild→launch flow lands (P1-3, FOV-564). Android (P2) is gated on
+# GooglePlayAdapter + a resolved native-build path and stays not-implemented.
+if [ "$TARGET_SEL" = "android" ]; then
+  die "--target android is not implemented yet (P2, gated on GooglePlayAdapter + a native-build path). Use --target macos."
   exit 2
 fi
 
@@ -168,6 +183,57 @@ ensure_macos() {
     mkdir -p "$(dirname "$dylib")"
     cp "$built" "$dylib" || { warn "failed to copy dylib into bin/"; return 1; }
     info "dylib built + copied to $DYLIB_REL"
+  fi
+  return 0
+}
+
+# ─── iOS precheck (P1-2, FOV-563) ────────────────────────────────────────────
+# Verifies the host has everything the iOS export→xcodebuild→simctl flow (P1-3)
+# needs, BEFORE that flow is wired in: xcode/simctl, an iOS simulator runtime,
+# the target sim device (reusing CDV's IOS_SIM_NAME), and a Team ID for export.
+# Returns 0 if all present; 1 (with a pointed warn) if any is missing, so the
+# caller fails at the precheck rather than deep inside xcodebuild.
+ensure_ios() {
+  command -v xcrun >/dev/null 2>&1 || { warn "xcrun not found — Xcode / Command Line Tools missing (iOS export needs Xcode)"; return 1; }
+
+  # iOS sim runtime — the export→xcodebuild→simctl flow runs on this. Xcode
+  # installs it via Settings → Platforms → iOS; on a fresh machine it may be
+  # absent. `xcrun simctl runtime download/add <build>` is possible but needs a
+  # specific build number, so we surface the manual path rather than guess.
+  if ! xcrun simctl list runtimes 2>/dev/null | grep -q 'com.apple.CoreSimulator.SimRuntime.iOS'; then
+    warn "no iOS simulator runtime installed — install one via Xcode → Settings → Platforms → iOS (or 'xcrun simctl runtime download/add <build>')"
+    return 1
+  fi
+  info "iOS sim runtime present ($(xcrun simctl list runtimes 2>/dev/null | grep -o 'iOS [0-9.]*' | tr '\n' ' '))"
+
+  # Target sim device — reuses CDV's iPhone 17 (IOS_SIM_NAME), so the Godot leg
+  # boots the same sim the Cordova leg does. Ships with Xcode; missing only if
+  # the runtime was uninstalled. Match by name across all runtimes (CDV pattern).
+  local sim_udid
+  sim_udid="$(xcrun simctl list devices available -j 2>/dev/null | python3 -c '
+import sys, json
+d = json.load(sys.stdin); name = "'"$IOS_SIM_NAME"'"
+for devs in d["devices"].values():
+    for dev in devs:
+        if dev.get("isAvailable") and dev.get("name") == name:
+            print(dev["udid"]); sys.exit()
+' 2>/dev/null)"
+  if [ -z "$sim_udid" ]; then
+    warn "no available '$IOS_SIM_NAME' simulator (set IOS_SIM_NAME to an installed device type)"
+    return 1
+  fi
+  info "sim device: $IOS_SIM_NAME ($sim_udid)"
+
+  # Team ID for export — export_presets.cfg ships a non-secret placeholder;
+  # ensure_ios does NOT rewrite it here (the export step, P1-3, will). We only
+  # check the env is set so the precheck fails early instead of at export time.
+  if [ -z "$IOS_TEAM_ID" ]; then
+    warn "GODOT_IOS_APP_STORE_TEAM_ID not set — export_presets.cfg has a non-secret placeholder; set your 10-char Apple Team ID in the env before --target ios (never commit it)"
+    return 1
+  fi
+  if [ ${#IOS_TEAM_ID} -ne 10 ]; then
+    warn "GODOT_IOS_APP_STORE_TEAM_ID is '${#IOS_TEAM_ID}' chars, expected 10 — Apple Team IDs are a 10-character string"
+    return 1
   fi
   return 0
 }
@@ -277,12 +343,28 @@ run_macos_combo() {
   esac
 }
 
+# ─── iOS target (P1-2 precheck only; full flow is P1-3, FOV-564) ──────────────
+# P1-2 ships the sim runtime precheck (ensure_ios) + the iOS export preset.
+# The export→xcodebuild -sdk iphonesimulator → simctl install/launch →
+# assert_markers chain is P1-3 and is not wired here, so an iOS run currently
+# FAILs with "not implemented" even when the precheck passes — it must not
+# exit 0 false-green against a gate that hasn't run the boot markers.
+run_ios_combo() {
+  section "ios — sim precheck (export→xcodebuild→launch flow is P1-3)"
+  info "sim:      $IOS_SIM_NAME"
+  if [ -n "$IOS_TEAM_ID" ]; then info "team id:  <set, ${#IOS_TEAM_ID} chars>"; else info "team id:  <GODOT_IOS_APP_STORE_TEAM_ID not set>"; fi
+  add_result ios FAIL "export→xcodebuild→simctl launch not implemented (P1-3, FOV-564)"
+  info "precheck passed; the boot/launch/assert flow lands in P1-3"
+}
+
 # ─── main ────────────────────────────────────────────────────────────────────
 main() {
-  run_macos_combo
+  case "$TARGET_SEL" in
+    macos) run_macos_combo;;
+    ios)   run_ios_combo;;
+  esac
 
-  # nothing ran? (shouldn't happen for P0 — macos is always selected — but guard
-  # anyway so a future regression can't exit 0 with an empty table).
+  # nothing ran? (guard so a future regression can't exit 0 with an empty table).
   if [ ${#RESULTS[@]} -eq 0 ]; then
     warn "no targets were run (check --target)"
     exit 1

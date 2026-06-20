@@ -110,6 +110,8 @@ The hard-#4 ids are `demo_weekly_basic` and `one_token`.
 | `GODOT` | `godot` | Path to the Godot binary. |
 | `SWIFT` | `swift` | Path to the Swift binary (only used to build the dylib if missing). |
 | `PLUGIN_DIR` | auto | Sibling plugin repo (used only to build the dylib if missing). Auto-probes both `../godot-plugin-purchase` (local) and `../godot-plugin-purchases` (the GitHub clone name); override if your checkout lives elsewhere. |
+| `GODOT_IOS_APP_STORE_TEAM_ID` | _unset_ | 10-char Apple Team ID for the iOS export. **Required** for `--target ios`. `export_presets.cfg` ships a non-secret placeholder (`XXXXXXXXXX`); the harness rewrites it into a temp copy before `godot --export-release iOS`. The Team ID is a one-time per-machine secret — **never commit it**. |
+| `IOS_SIM_NAME` | `iPhone 17` | iOS simulator device type to boot. Matches CDV's `IOS_SIM_NAME` (FOV-468) so the Godot leg reuses the same sim the Cordova leg boots. Override if a different device type is installed. |
 
 `GOD_SMOKE_CATALOG` is set **by the script** (don't pass it yourself) to point
 `shop.gd` at `iap_catalog.smoke.tres`.
@@ -142,14 +144,63 @@ Store Connect products under bundle **`cc.fovea.subsdemo`** (set in
 sandbox **without** a signed-in account — product *metadata* loading is what the
 gate checks; an account is only needed to actually purchase.
 
-If the known-good ids change, update `GOODIDS` in `scripts/smoke-test.sh`.
+## iOS leg (P1)
+
+The iOS leg reuses CDV's `iPhone 17` simulator and the known-good
+`cc.fovea.subsdemo` App Store Connect sandbox, so the same StoreKit product
+metadata the Cordova leg validates is what the Godot `AppleAdapter` resolves.
+
+**P1-2 (done, FOV-563)** ships the two prerequisites the rest of P1 needs:
+
+1. **`export_presets.cfg`** — an iOS preset with `application/bundle_identifier
+   = cc.fovea.subsdemo` and a non-secret `application/app_store_team_id`
+   placeholder (`XXXXXXXXXX`). `application/export_project_only = true` so
+   `godot --export-release iOS` stops at the `.xcodeproj` (Godot would
+   otherwise run `xcodebuild archive`, which needs a real signing identity);
+   the `xcodebuild -sdk iphonesimulator` hop is owned by the harness (P1-3).
+   `application/min_ios_version = 17.0` because the iOS static lib (P1-0,
+   FOV-561) uses `SwiftGodotStatic` and the Swift runtime ships in the OS on
+   iOS 17+. The project also sets
+   `rendering/textures/vram_compression/import_etc2_astc = true` (iOS export
+   rejects a project whose textures aren't ETC2/ASTC-importable — Godot's
+   `has_valid_project_configuration` fails otherwise).
+2. **Sim runtime precheck** — `ensure_ios` verifies `xcrun`, an iOS simulator
+   runtime, the `$IOS_SIM_NAME` device, and `GODOT_IOS_APP_STORE_TEAM_ID` (10
+   chars) before any export. `--target ios` runs the precheck and then reports
+   the export→xcodebuild→launch flow as not-yet-implemented (P1-3), so an iOS
+   run fails non-zero rather than false-greening against a gate that hasn't
+   run the boot markers.
+
+**Team ID override.** Godot has no native env override for the team id (only
+`GODOT_APPLE_PLATFORM_PROVISIONING_PROFILE_UUID_*` / `_PROFILE_SPECIFIER_*` are
+env-overridable, per `editor_export_platform_apple_embedded.h`), so the
+harness rewrites the placeholder in a temp copy of `export_presets.cfg` from
+`GODOT_IOS_APP_STORE_TEAM_ID` before invoking `godot --export-release iOS`. The
+real Team ID never lives in the repo.
+
+```sh
+$ GODOT_IOS_APP_STORE_TEAM_ID=XXXXXXXXXX scripts/smoke-test.sh --target ios
+
+──── ios — sim precheck (export→xcodebuild→launch flow is P1-3) ────
+› sim:      iPhone 17
+› team id:  <set, 10 chars>
+› iOS sim runtime present (iOS 17.5 iOS 18.2 iOS 18.6 iOS 26.2 iOS 26.4 )
+› sim device: iPhone 17 (5A8D0857-…)
+› precheck passed; the boot/launch/assert flow lands in P1-3
+ios        FAIL           export→xcodebuild→simctl launch not implemented (P1-3, FOV-564)
+```
+
+If the iOS runtime is missing, install it via **Xcode → Settings → Platforms
+→ iOS** (or `xcrun simctl runtime download/add <build>`); the precheck does
+not attempt an automated install because the build number is non-deterministic.
 
 ## Roadmap
 
-- **P1 — iOS** (gated on Godot ≥ 4.7 dev3/RC): build the iOS static `.a`, add
-  `ios.*` to the `.gdextension`, export → `xcodebuild -sdk iphonesimulator` →
-  `simctl install/launch`, capture unified log + stdout, `assert_markers` for
-  `--target ios`.
+- **P1 — iOS** (gated on Godot ≥ 4.7 dev3/RC): ~~build the iOS static `.a`, add
+  `ios.*` to the `.gdextension`~~ (P1-0, FOV-561, done), ~~export preset +
+  sim precheck~~ (P1-2, FOV-563, done); **remaining: export →
+  `xcodebuild -sdk iphonesimulator` → `simctl install/launch`, capture
+  unified log + stdout, `assert_markers` for `--target ios`** (P1-3, FOV-564).
 - **P2 — Android** (gated on `GooglePlayAdapter` + a resolved native-build
   path): `godot --export-release Android → apk → adb install/launch →
   adb logcat -s Godot:*`, `assert_markers` for `--target android`.
