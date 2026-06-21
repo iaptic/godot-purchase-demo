@@ -103,10 +103,17 @@ IOS_LOGPID=""
 IOS_LAUNCHPID=""
 SIM_UDID=""
 SIM_BOOTED=0
+# export_presets.cfg swap-in state (M1): if run_ios swaps the demo dir's
+# export_presets.cfg with a Team-ID-rewritten copy, this flag is set so the
+# EXIT trap restores the original even on a hard kill / `set -u` abort in the
+# narrow window between swap-in and the sequential restore. The original is
+# backed up at $WORK/export_presets.orig.cfg.
+PRESETS_SWAPPED=0
 HEADLESS=0
 APPLE_VALIDITY="${GOD_SMOKE_APPLE_VALIDITY:-hard}"
-# On any exit (incl. SIGINT), stop a lingering godot / iOS sim subprocesses and
-# drop the temp dir — unless --keep-running was given.
+# On any exit (incl. SIGINT), stop lingering godot / iOS sim subprocesses,
+# restore a swapped export_presets.cfg, and drop the temp dir — unless
+# --keep-running was given.
 cleanup() {
   [ $KEEP -eq 1 ] && return
   [ -n "$GODOT_PID" ]    && kill "$GODOT_PID" 2>/dev/null
@@ -114,6 +121,11 @@ cleanup() {
   [ -n "$IOS_LAUNCHPID" ] && kill "$IOS_LAUNCHPID" 2>/dev/null
   if [ $SIM_BOOTED -eq 1 ] && [ -n "$SIM_UDID" ]; then
     xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1
+  fi
+  # M1: restore the original export_presets.cfg if run_ios swapped it in.
+  # $WORK is still alive at trap time (rm below), so the backup is readable.
+  if [ $PRESETS_SWAPPED -eq 1 ] && [ -f "$WORK/export_presets.orig.cfg" ]; then
+    cp "$WORK/export_presets.orig.cfg" "$DEMO_DIR/export_presets.cfg" 2>/dev/null
   fi
   rm -rf "$WORK" 2>/dev/null || true
 }
@@ -303,29 +315,37 @@ _build_ios_sim_lib() {  # $1 = output .a path
   return 0
 }
 
-# Detect the architecture the Godot iOS export template ships for the simulator.
-# Godot 4.7.stable's template ships x86_64-only sim code (GH-118161, not fixed in
-# stable), which is unusable on Apple Silicon (arm64-only sims). The harness
-# detects this and fails with a clear message instead of a cryptic linker error.
-# Returns the arch string on stdout, or empty + warn on failure.
 _detect_template_sim_arch() {
+  # Sends diagnostics to stderr so the caller's $() captures only the arch
+  # string on stdout (warn() writes to stdout, which would pollute the capture).
+  local _w; _w() { printf "${COLOR_YLW}! %s${COLOR_RST}\n" "$*" >&2; }
   local ver; ver="$("$GODOT" --version 2>/dev/null)"
+  local base="$HOME/Library/Application Support/Godot/export_templates"
   local zip=""
-  # Try exact version match (e.g. 4.7.stable), then major.minor.stable.
-  for d in "$HOME/Library/Application Support/Godot/export_templates/$ver" \
-           "$HOME/Library/Application Support/Godot/export_templates/${ver%%.*}.*.stable"; do
-    [ -f "$d/ios.zip" ] && zip="$d/ios.zip" && break
-  done
+  # Try exact version match (e.g. 4.7.stable), then any installed version's
+  # ios.zip (m8: the previous `${ver%%.*}.*.stable` glob was dead — `*` inside
+  # double quotes isn't expanded by `for` or `[ -f ]`; the `ls` fallback saved
+  # it but the arm was misleading).
+  [ -f "$base/$ver/ios.zip" ] && zip="$base/$ver/ios.zip"
   if [ -z "$zip" ]; then
-    # Fallback: glob for any 4.*.stable/ios.zip
-    zip="$(ls "$HOME/Library/Application Support/Godot/export_templates/"*/ios.zip 2>/dev/null | tail -1)"
+    zip="$(ls "$base/"*/ios.zip 2>/dev/null | tail -1)"
   fi
-  [ -n "$zip" ] || { warn "no iOS export template found — install via Godot → Editor → Manage Export Templates"; return 1; }
-  # Extract the sim .a from the release xcframework and check its arch.
-  unzip -o "$zip" "libgodot.ios.release.xcframework/ios-arm64_x86_64-simulator/libgodot.a" \
-    -d "$WORK" >/dev/null 2>&1 || { warn "failed to extract sim slice from $zip"; return 1; }
-  local sim_lib="$WORK/libgodot.ios.release.xcframework/ios-arm64_x86_64-simulator/libgodot.a"
-  [ -f "$sim_lib" ] || { warn "no sim slice in $zip"; return 1; }
+  [ -n "$zip" ] || { _w "no iOS export template found — install via Godot → Editor → Manage Export Templates"; return 1; }
+  # Extract the sim slice. Godot 4.7 ships `ios-arm64_x86_64-simulator` as the
+  # only sim slice dir; a future arm64-only template might use `ios-arm64-simulator`.
+  # m8: list the xcframework's sim slice dirs from the zip and pick the first,
+  # rather than hardcoding the dir name. The awk regex escapes `/` inside the
+  # bracket expression (`[^\/]`) — an unescaped `/` terminates the awk regex.
+  local sim_dir; sim_dir="$(unzip -l "$zip" 2>/dev/null | awk '
+    /libgodot\.ios\.release\.xcframework\/[^\/]*-simulator\// {
+      n = split($4, p, "/"); print p[1]"/"p[2]; exit
+    }')"
+  [ -n "$sim_dir" ] || { _w "no sim slice dir found in $zip (m8: xcframework layout changed?)"; return 1; }
+  local extract_path="$sim_dir/libgodot.a"
+  unzip -o "$zip" "$extract_path" -d "$WORK" >/dev/null 2>&1 \
+    || { _w "failed to extract sim slice ($extract_path) from $zip"; return 1; }
+  local sim_lib="$WORK/$extract_path"
+  [ -f "$sim_lib" ] || { _w "no sim slice at $extract_path in $zip"; return 1; }
   lipo -archs "$sim_lib" 2>/dev/null | tr -d ' '
 }
 
@@ -442,29 +462,37 @@ run_ios() {
   LOG="$WORK/ios.log"
   local xcodeproj="$WORK/ios_export.xcodeproj"
   local export_dir="$WORK/ios_export"
-  local dd="$WORK/ios_xcbuild"
-
   # ── 1. Export: rewrite Team ID into a temp copy of export_presets.cfg, then
   # godot --export-release iOS → .xcodeproj. The export path basename becomes
   # the Xcode scheme name, so use a stable name (not a random tmp path).
   info "exporting iOS Xcode project → $xcodeproj"
   local tmp_presets="$WORK/export_presets.cfg"
   cp "$DEMO_DIR/export_presets.cfg" "$tmp_presets"
+  # m6: verify the placeholder is present before sed, so a changed file / an
+  # already-written real Team ID surfaces as a clear error instead of silently
+  # exporting with a stale value.
+  grep -q 'application/app_store_team_id="XXXXXXXXXX"' "$tmp_presets" \
+    || { warn "export_presets.cfg placeholder not found — file changed or Team ID already written"; return 1; }
   # Replace the placeholder Team ID with the real one from the env. sed -i ''
   # is the macOS in-place form (GNU sed uses -i without the separate empty arg).
-  sed -i '' "s/application\/app_store_team_id=\"XXXXXXXXXX\"/application\/app_store_team_id=\"$IOS_TEAM_ID\"/" "$tmp_presets" 2>/dev/null
+  sed -i '' "s/application\/app_store_team_id=\"XXXXXXXXXX\"/application\/app_store_team_id=\"$IOS_TEAM_ID\"/" "$tmp_presets"
+  grep -q "application/app_store_team_id=\"$IOS_TEAM_ID\"" "$tmp_presets" \
+    || { warn "Team ID substitution failed in $tmp_presets"; return 1; }
   # Godot reads export_presets.cfg from the project dir; we can't override the
   # path via CLI, so temporarily swap it in the demo dir for the export, then
-  # restore the original. This is safe under `set -uo pipefail` because we
-  # restore in a trap-like finally block below.
+  # restore the original. M1: the EXIT trap (cleanup) also restores from
+  # $WORK/export_presets.orig.cfg if PRESETS_SWAPPED is still 1 — so a hard kill
+  # / `set -u` abort in the window between swap-in and the sequential restore
+  # below does not leak the real Team ID into the working tree.
   local orig_presets="$DEMO_DIR/export_presets.cfg"
   cp "$orig_presets" "$WORK/export_presets.orig.cfg"
   cp "$tmp_presets" "$orig_presets"
-  ( cd "$DEMO_DIR" && GOD_SMOKE_CATALOG="res://iap_catalog.smoke.tres" \
-      "$GODOT" --headless --export-release "iOS" "$xcodeproj" \
+  PRESETS_SWAPPED=1
+  ( cd "$DEMO_DIR" && "$GODOT" --headless --export-release "iOS" "$xcodeproj" \
       >"$WORK/ios_export.log" 2>&1 )
   local export_rc=$?
-  cp "$WORK/export_presets.orig.cfg" "$orig_presets"  # always restore
+  cp "$WORK/export_presets.orig.cfg" "$orig_presets"
+  PRESETS_SWAPPED=0  # sequential restore done; clear the trap-flag
   [ $export_rc -eq 0 ] || { warn "godot --export-release iOS failed (see $WORK/ios_export.log)"; return 1; }
   info "exported: $(basename "$xcodeproj")"
 
@@ -499,9 +527,13 @@ run_ios() {
     build_arch="$host_arch"
   fi
   # Apple Silicon check: if the template only has x86_64 but the host is arm64,
-  # the iOS Simulator can't run the app (no Rosetta for iOS sim on Apple Silicon).
+  # the iOS Simulator can't run the app natively. Rosetta 2 can run x86_64 iOS
+  # sim apps as an opt-in "Rosetta Simulator" destination
+  # (`xcodebuild -downloadPlatform iOS -architectureVariant universal`), but
+  # that is not the default and adds friction. Fail with a clear message
+  # pointing at both options.
   if [ "$build_arch" = "x86_64" ] && [ "$host_arch" = "arm64" ]; then
-    warn "Godot's iOS template ships x86_64-only simulator code, but this host is arm64 — the iOS Simulator on Apple Silicon cannot run x86_64 apps. This is Godot bug GH-118161 (not fixed in 4.7.stable). Build Godot from source with arm64 sim support, or use an Intel Mac."
+    warn "Godot's iOS template ships x86_64-only simulator code, but this host is arm64 — the iOS Simulator on Apple Silicon runs arm64 natively. Two unblock paths: (a) build Godot from source with arm64 sim support (GH-118161), or (b) install the Universal iOS Simulator runtime via 'xcodebuild -downloadPlatform iOS -architectureVariant universal' and select the Rosetta Simulator destination."
     return 1
   fi
 
@@ -528,7 +560,10 @@ run_ios() {
   [ -n "$bid" ] || { warn "no CFBundleIdentifier in $app"; return 1; }
   info "bundle: $bid"
 
-  # Boot the sim if not already booted (CDV pattern).
+  # M2: only reuse a booted sim if it is the validated $SIM_UDID (ensure_ios
+  # picked iPhone 17). If a *different* sim is booted, boot the validated one
+  # unconditionally — installing/launching on an arbitrary booted device
+  # would validate the wrong sim (an iPad, a different iOS, …).
   local booted; booted="$(xcrun simctl list devices booted -j 2>/dev/null | python3 -c '
 import sys,json
 d=json.load(sys.stdin)
@@ -536,12 +571,22 @@ for devs in d["devices"].values():
     for dev in devs:
         if dev.get("state")=="Booted": print(dev["udid"]); sys.exit()
 ' 2>/dev/null)"
-  if [ -z "$booted" ]; then
-    info "booting simulator $SIM_UDID…"
-    xcrun simctl boot "$SIM_UDID" >/dev/null 2>&1
-    SIM_BOOTED=1
+  if [ "$booted" = "$SIM_UDID" ]; then
+    info "sim already booted: $SIM_UDID"
   else
-    SIM_UDID="$booted"
+    if [ -n "$booted" ]; then
+      info "a different sim ($booted) is booted — booting $SIM_UDID instead"
+    else
+      info "booting simulator $SIM_UDID…"
+    fi
+    # m5: check boot exit — "already booted" races would otherwise set
+    # SIM_BOOTED=1 and cleanup would shutdown a sim we didn't start.
+    xcrun simctl boot "$SIM_UDID" >/dev/null 2>&1
+    local boot_rc=$?
+    # simctl boot returns 0 on success, or a specific "already booted" code
+    # (149 on current Xcode) — treat both as "we own it for cleanup".
+    [ $boot_rc -eq 0 ] || [ $boot_rc -eq 149 ] || { warn "simctl boot $SIM_UDID failed (rc=$boot_rc)"; return 1; }
+    SIM_BOOTED=1
   fi
   xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null 2>&1
 
@@ -554,14 +599,33 @@ for devs in d["devices"].values():
   ( xcrun simctl spawn "$SIM_UDID" log stream --level debug --style compact \
       > "$WORK/ios_unified.log" 2>&1 ) & IOS_LOGPID=$!
   sleep 1
-  xcrun simctl launch --console-pty "$SIM_UDID" "$bid" \
+  # M3: pass GOD_SMOKE_CATALOG to the app at runtime. `simctl launch` does not
+  # support --set-env; it reads SIMCTL_CHILD_<VAR> from the calling env and
+  # injects it into the launched process. shop.gd:10 reads
+  # OS.get_environment("GOD_SMOKE_CATALOG") at runtime (not export time), so
+  # without this the app loads the default pro_unlock catalog, never registers
+  # the known-good ids, and marker #4 can never fire — the gate would always
+  # fail (hard) or PASS(soft)-vacuously, defeating the test.
+  SIMCTL_CHILD_GOD_SMOKE_CATALOG="res://iap_catalog.smoke.tres" \
+    xcrun simctl launch --console-pty "$SIM_UDID" "$bid" \
       > "$WORK/ios_stdout.log" 2>&1 & IOS_LAUNCHPID=$!
-  info "launched; capturing ${CAPTURE_SECS}s (unified log + app stdout)…"
-  sleep "$CAPTURE_SECS"
+  info "launched (GOD_SMOKE_CATALOG injected via SIMCTL_CHILD_); capturing ${CAPTURE_SECS}s (unified log + app stdout)…"
+  # m7: poll for early crash (mirrors run_macos) instead of sleeping the full
+  # window on an app that already exited.
+  local elapsed=0
+  while [ $elapsed -lt "$CAPTURE_SECS" ]; do
+    if ! kill -0 "$IOS_LAUNCHPID" 2>/dev/null; then
+      wait "$IOS_LAUNCHPID" 2>/dev/null
+      warn "simctl launch exited early after ${elapsed}s"
+      IOS_LAUNCHPID=""
+      break
+    fi
+    sleep 1
+    elapsed=$((elapsed+1))
+  done
   kill "$IOS_LOGPID" 2>/dev/null;  IOS_LOGPID=""
   xcrun simctl terminate "$SIM_UDID" "$bid" >/dev/null 2>&1
-  kill "$IOS_LAUNCHPID" 2>/dev/null; IOS_LAUNCHPID=""
-
+  [ -n "$IOS_LAUNCHPID" ] && kill "$IOS_LAUNCHPID" 2>/dev/null; IOS_LAUNCHPID=""
   # Combine both logs for assert_markers.
   cat "$WORK/ios_unified.log" "$WORK/ios_stdout.log" 2>/dev/null > "$LOG"
   return 0

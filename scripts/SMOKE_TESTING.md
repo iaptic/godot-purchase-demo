@@ -61,8 +61,10 @@ For `--target ios` the script:
    linker/install error.
 5. **Build** — `xcodebuild -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' → .app`.
 6. **Launch + capture** — boots `$IOS_SIM_NAME`, `simctl install/launch
-   --console-pty`, captures both the unified log (`log stream`) and app stdout
-   for `--timeout` seconds, then combines them for assertion.
+   --console-pty`, injects `GOD_SMOKE_CATALOG` via `SIMCTL_CHILD_` (the runtime
+   env the app reads at launch — export-time env doesn't reach the binary),
+   captures both the unified log (`log stream`) and app stdout for `--timeout`
+   seconds, then combines them for assertion.
 7. **Assert** — same four marker groups as macOS.
 
 ## What "pass" means
@@ -230,15 +232,23 @@ $ GODOT_IOS_APP_STORE_TEAM_ID=XXXXXXXXXX scripts/smoke-test.sh --target ios
 › swapped plugin .a → sim slice
 › template sim arch: x86_64 (host: arm64)
 ! Godot's iOS template ships x86_64-only simulator code, but this host is
-  arm64 — the iOS Simulator on Apple Silicon cannot run x86_64 apps. This is
-  Godot bug GH-118161 (not fixed in 4.7.stable). Build Godot from source with
-  arm64 sim support, or use an Intel Mac.
+  arm64 — the iOS Simulator on Apple Silicon runs arm64 natively. Two unblock
+  paths: (a) build Godot from source with arm64 sim support (GH-118161), or
+  (b) install the Universal iOS Simulator runtime via
+  `xcodebuild -downloadPlatform iOS -architectureVariant universal` and select
+  the Rosetta Simulator destination.
 ios        FAIL           build/launch (see …/ios_*.log)
 ```
 
 If the iOS runtime is missing, install it via **Xcode → Settings → Platforms
 → iOS** (or `xcrun simctl runtime download/add <build>`); the precheck does
 not attempt an automated install because the build number is non-deterministic.
+
+> **Note on GH-118161.** The upstream issue is filed against Godot 4.6.2; the
+> x86_64-only sim template in 4.7.stable is inferred from the official build
+> scripts (the arm64-sim build is commented out), not asserted in the issue.
+> Rosetta 2 *does* support x86_64 iOS sim apps as an opt-in "Rosetta
+> Simulator" destination — not the default, which is the practical friction.
 
 ## Roadmap
 
@@ -247,7 +257,8 @@ not attempt an automated install because the build number is non-deterministic.
   done), ~~extend the harness: export → xcodebuild → simctl → assert~~ (P1-3,
   FOV-562, done). **Remaining blocker:** Godot 4.7.stable's iOS template ships
   x86_64-only simulator code (GH-118161), so the full flow can't produce a
-  runnable app on Apple Silicon until Godot ships an arm64 sim template.
+  runnable app on Apple Silicon until Godot ships an arm64 sim template (or the
+  Rosetta Simulator destination is selected — see note above).
 - **P2 — Android** (gated on `GooglePlayAdapter` + a resolved native-build
   path): `godot --export-release Android → apk → adb install/launch →
   adb logcat -s Godot:*`, `assert_markers` for `--target android`.
