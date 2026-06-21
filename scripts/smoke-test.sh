@@ -200,24 +200,27 @@ ensure_ios() {
   # installs it via Settings → Platforms → iOS; on a fresh machine it may be
   # absent. `xcrun simctl runtime download/add <build>` is possible but needs a
   # specific build number, so we surface the manual path rather than guess.
-  if ! xcrun simctl list runtimes 2>/dev/null | grep -q 'com.apple.CoreSimulator.SimRuntime.iOS'; then
+  local runtimes; runtimes="$(xcrun simctl list runtimes 2>/dev/null)"
+  if ! printf '%s' "$runtimes" | grep -q 'com.apple.CoreSimulator.SimRuntime.iOS'; then
     warn "no iOS simulator runtime installed — install one via Xcode → Settings → Platforms → iOS (or 'xcrun simctl runtime download/add <build>')"
     return 1
   fi
-  info "iOS sim runtime present ($(xcrun simctl list runtimes 2>/dev/null | grep -o 'iOS [0-9.]*' | tr '\n' ' '))"
+  info "iOS sim runtime present ($(printf '%s' "$runtimes" | grep -o 'iOS [0-9.]*' | tr '\n' ' '))"
 
   # Target sim device — reuses CDV's iPhone 17 (IOS_SIM_NAME), so the Godot leg
   # boots the same sim the Cordova leg does. Ships with Xcode; missing only if
   # the runtime was uninstalled. Match by name across all runtimes (CDV pattern).
+  # $IOS_SIM_NAME is passed as argv, not interpolated into the Python source, so
+  # a value containing a quote can't break the literal.
   local sim_udid
   sim_udid="$(xcrun simctl list devices available -j 2>/dev/null | python3 -c '
 import sys, json
-d = json.load(sys.stdin); name = "'"$IOS_SIM_NAME"'"
+d = json.load(sys.stdin); name = sys.argv[1]
 for devs in d["devices"].values():
     for dev in devs:
         if dev.get("isAvailable") and dev.get("name") == name:
             print(dev["udid"]); sys.exit()
-' 2>/dev/null)"
+' "$IOS_SIM_NAME" 2>/dev/null)"
   if [ -z "$sim_udid" ]; then
     warn "no available '$IOS_SIM_NAME' simulator (set IOS_SIM_NAME to an installed device type)"
     return 1
@@ -353,6 +356,7 @@ run_ios_combo() {
   section "ios — sim precheck (export→xcodebuild→launch flow is P1-3)"
   info "sim:      $IOS_SIM_NAME"
   if [ -n "$IOS_TEAM_ID" ]; then info "team id:  <set, ${#IOS_TEAM_ID} chars>"; else info "team id:  <GODOT_IOS_APP_STORE_TEAM_ID not set>"; fi
+  ensure_ios || { add_result ios FAIL "host precondition (sim runtime / device / Team ID)"; return; }
   add_result ios FAIL "export→xcodebuild→simctl launch not implemented (P1-3, FOV-564)"
   info "precheck passed; the boot/launch/assert flow lands in P1-3"
 }
