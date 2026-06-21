@@ -41,7 +41,29 @@ For `--target macos` the script:
 3. **Capture** — sleeps `--timeout` seconds (default 30), then stops godot. If
    godot exits early (crash / dylib-load failure), it is reported as a launch
    failure instead of waiting out the window.
-4. **Assert** — greps the capture log for the four marker groups below.
+
+For `--target ios` the script:
+
+1. **Host precheck** — `xcrun` + an iOS simulator runtime + the `$IOS_SIM_NAME`
+   device + `GODOT_IOS_APP_STORE_TEAM_ID` (10 chars) + the plugin's sim `.a`
+   (`addons/godot-purchase/bin/libgodot-purchase-sim.a`, gitignored; built if
+   absent via `xcodebuild -destination 'generic/platform=iOS Simulator'` from
+   the sibling `../godot-plugin-purchase`).
+2. **Export** — rewrites the Team ID into a temp copy of `export_presets.cfg`,
+   then `godot --headless --export-release iOS → .xcodeproj`. The scheme name
+   is derived from the export path basename.
+3. **Swap .a** — replaces the device `.a` (from P1-0/FOV-561, iOS-device arm64)
+   in the exported project with the sim `.a`, so `xcodebuild` links
+   sim-compatible plugin objects.
+4. **Detect arch** — inspects the Godot iOS export template's simulator slice.
+   Godot 4.7.stable ships x86_64-only sim code (GH-118161); on Apple Silicon
+   (arm64-only sims) the flow fails with a clear message instead of a cryptic
+   linker/install error.
+5. **Build** — `xcodebuild -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' → .app`.
+6. **Launch + capture** — boots `$IOS_SIM_NAME`, `simctl install/launch
+   --console-pty`, captures both the unified log (`log stream`) and app stdout
+   for `--timeout` seconds, then combines them for assertion.
+7. **Assert** — same four marker groups as macOS.
 
 ## What "pass" means
 
@@ -136,13 +158,12 @@ this harness covers the boot/adapter/StoreKit path and needs a display server
 to do it.
 
 ## Sandbox & product config
-
 The smoke catalog (`iap_catalog.smoke.tres`) registers the CDV known-good App
 Store Connect products under bundle **`cc.fovea.subsdemo`** (set in
 `project.godot`, FOV-478): `demo_weekly_basic` + `one_token` (hard-#4) and
 `monthly_with_intro` (soft). These resolve `valid` against the App Store
-sandbox **without** a signed-in account — product *metadata* loading is what the
-gate checks; an account is only needed to actually purchase.
+sandbox **without** a signed-in account — product *metadata* loading is what
+the gate checks; an account is only needed to actually purchase.
 
 ## iOS leg (P1)
 
@@ -150,26 +171,42 @@ The iOS leg reuses CDV's `iPhone 17` simulator and the known-good
 `cc.fovea.subsdemo` App Store Connect sandbox, so the same StoreKit product
 metadata the Cordova leg validates is what the Godot `AppleAdapter` resolves.
 
-**P1-2 (done, FOV-563)** ships the two prerequisites the rest of P1 needs:
+**Flow (P1-3, FOV-562):**
 
-1. **`export_presets.cfg`** — an iOS preset with `application/bundle_identifier
-   = cc.fovea.subsdemo` and a non-secret `application/app_store_team_id`
+1. **Precheck** (`ensure_ios`) — `xcrun` + an iOS sim runtime + the
+   `$IOS_SIM_NAME` device + `GODOT_IOS_APP_STORE_TEAM_ID` (10 chars) + the
+   plugin's sim `.a` (`bin/libgodot-purchase-sim.a`, gitignored; built if
+   absent via `xcodebuild -destination 'generic/platform=iOS Simulator'` from
+   the sibling plugin repo, with `-skipPackagePluginValidation
+   -skipMacroValidation` for the SwiftGodot code-generator plugin).
+2. **Export** — rewrites the Team ID into a temp copy of `export_presets.cfg`
+   (the real Team ID never lives in the repo), swaps it into the demo dir for
+   the export, then `godot --headless --export-release iOS → .xcodeproj`, and
+   restores the original `export_presets.cfg`.
+3. **Swap .a** — replaces the device `.a` (P1-0/FOV-561, iOS-device arm64) in the
+   exported project with the sim `.a`, so `xcodebuild` links sim-compatible
+   plugin objects. The Godot template's `libgodot.a` xcframework handles the
+   sim slice internally; only the plugin `.a` needs the swap.
+4. **Detect arch** — inspects the Godot iOS export template's simulator slice.
+   Godot 4.7.stable ships x86_64-only sim code (GH-118161, not fixed in stable);
+   on Apple Silicon (arm64-only sims) the flow fails with a clear message
+   instead of a cryptic linker/install error. When Godot ships an arm64 sim
+   template, the harness will detect it and build/run natively.
+5. **Build** — `xcodebuild -sdk iphonesimulator -destination
+   'generic/platform=iOS Simulator' → .app`, with `ARCHS` set to match the
+   template's sim arch.
+6. **Launch + capture** — boots `$IOS_SIM_NAME` (if not already booted),
+   `simctl install/launch --console-pty`, captures both the unified log
+   (`log stream`) and app stdout for `--timeout` seconds, then combines them.
+7. **Assert** — `assert_markers` against the same four marker groups as macOS.
+
+**`export_presets.cfg`** (P1-2, done) ships `application/bundle_identifier =
+   cc.fovea.subsdemo` and a non-secret `application/app_store_team_id`
    placeholder (`XXXXXXXXXX`). `application/export_project_only = true` so
-   `godot --export-release iOS` stops at the `.xcodeproj` (Godot would
-   otherwise run `xcodebuild archive`, which needs a real signing identity);
-   the `xcodebuild -sdk iphonesimulator` hop is owned by the harness (P1-3).
-   `application/min_ios_version = 17.0` because the iOS static lib (P1-0,
-   FOV-561) uses `SwiftGodotStatic` and the Swift runtime ships in the OS on
-   iOS 17+. The project also sets
-   `rendering/textures/vram_compression/import_etc2_astc = true` (iOS export
-   rejects a project whose textures aren't ETC2/ASTC-importable — Godot's
-   `has_valid_project_configuration` fails otherwise).
-2. **Sim runtime precheck** — `ensure_ios` verifies `xcrun`, an iOS simulator
-   runtime, the `$IOS_SIM_NAME` device, and `GODOT_IOS_APP_STORE_TEAM_ID` (10
-   chars) before any export. `--target ios` runs the precheck and then reports
-   the export→xcodebuild→launch flow as not-yet-implemented (P1-3), so an iOS
-   run fails non-zero rather than false-greening against a gate that hasn't
-   run the boot markers.
+   `godot --export-release iOS` stops at the `.xcodeproj` (Godot would otherwise
+   run `xcodebuild archive`, which needs a real signing identity).
+   `application/min_ios_version = 17.0` because the iOS static lib (P1-0)
+   uses `SwiftGodotStatic` and the Swift runtime ships in the OS on iOS 17+.
 
 **Team ID override.** Godot has no native env override for the team id (only
 `GODOT_APPLE_PLATFORM_PROVISIONING_PROFILE_UUID_*` / `_PROFILE_SPECIFIER_*` are
@@ -181,13 +218,22 @@ real Team ID never lives in the repo.
 ```sh
 $ GODOT_IOS_APP_STORE_TEAM_ID=XXXXXXXXXX scripts/smoke-test.sh --target ios
 
-──── ios — sim precheck (export→xcodebuild→launch flow is P1-3) ────
-› sim:      iPhone 17
+──── ios — export → xcodebuild → simctl launch + verify ────
+› demo:    /path/to/godot-purchase-demo
+› sim:     iPhone 17
 › team id:  <set, 10 chars>
 › iOS sim runtime present (iOS 17.5 iOS 18.2 iOS 18.6 iOS 26.2 iOS 26.4 )
 › sim device: iPhone 17 (5A8D0857-…)
-› precheck passed; the boot/launch/assert flow lands in P1-3
-ios        FAIL           export→xcodebuild→simctl launch not implemented (P1-3, FOV-564)
+› sim .a missing (gitignored) — building from ../godot-plugin-purchase …
+› sim .a built + copied to addons/godot-purchase/bin/libgodot-purchase-sim.a
+› exporting iOS Xcode project → …/ios_export.xcodeproj
+› swapped plugin .a → sim slice
+› template sim arch: x86_64 (host: arm64)
+! Godot's iOS template ships x86_64-only simulator code, but this host is
+  arm64 — the iOS Simulator on Apple Silicon cannot run x86_64 apps. This is
+  Godot bug GH-118161 (not fixed in 4.7.stable). Build Godot from source with
+  arm64 sim support, or use an Intel Mac.
+ios        FAIL           build/launch (see …/ios_*.log)
 ```
 
 If the iOS runtime is missing, install it via **Xcode → Settings → Platforms
@@ -196,11 +242,12 @@ not attempt an automated install because the build number is non-deterministic.
 
 ## Roadmap
 
-- **P1 — iOS** (gated on Godot ≥ 4.7 dev3/RC): ~~build the iOS static `.a`, add
-  `ios.*` to the `.gdextension`~~ (P1-0, FOV-561, done), ~~export preset +
-  sim precheck~~ (P1-2, FOV-563, done); **remaining: export →
-  `xcodebuild -sdk iphonesimulator` → `simctl install/launch`, capture
-  unified log + stdout, `assert_markers` for `--target ios`** (P1-3, FOV-564).
+- **P1 — iOS**: ~~build the iOS static `.a`, add `ios.*` to the `.gdextension`~~
+  (P1-0, FOV-561, done), ~~export preset + sim precheck~~ (P1-2, FOV-563,
+  done), ~~extend the harness: export → xcodebuild → simctl → assert~~ (P1-3,
+  FOV-562, done). **Remaining blocker:** Godot 4.7.stable's iOS template ships
+  x86_64-only simulator code (GH-118161), so the full flow can't produce a
+  runnable app on Apple Silicon until Godot ships an arm64 sim template.
 - **P2 — Android** (gated on `GooglePlayAdapter` + a resolved native-build
   path): `godot --export-release Android → apk → adb install/launch →
   adb logcat -s Godot:*`, `assert_markers` for `--target android`.
