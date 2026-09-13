@@ -94,6 +94,11 @@ DEVICE_A_REL="addons/godot-purchase/bin/libgodot-purchase.a"
 # (FOV-478; CDV goodid_for hard-asserts these for iOS). Hard-#4 requires at
 # least one to resolve `valid`.
 GOODIDS="demo_weekly_basic one_token"
+# Plugin-side reflection regressions (FOV-622). These are never environment:
+# a missing property, a failed conversion (Variant -> String/Int64/Double is
+# strictly typed), or a VendoredProp/ClassDB mismatch. Defined once so the
+# assertion and the device leg's env classifier cannot drift apart.
+REFLECTION_REGRESSION_RE="reflection check FAILED|property '.*' missing on |did not convert to "
 # iOS sim target device name — matches CDV's IOS_SIM_NAME (FOV-468), so the
 # Godot iOS leg reuses the same simulator the Cordova leg boots. Override with
 # IOS_SIM_NAME if a different device type is installed.
@@ -612,9 +617,12 @@ assert_markers() {
   # boot (FOV-622). Assert that it *ran* — so a leg where the adapter is never
   # constructed cannot pass vacuously — and hard-fail when it reports a mismatch:
   # a reflection drift is a plugin regression, never an environment shortfall.
-  check "reflection table matches ClassDB" '\[godot-purchase:adapter\] reflection check:'
-  if grep -qE "reflection check FAILED|property '.*' missing on " "$log"; then
-    printf "  ${COLOR_RED}✗${COLOR_RST} %s\n" "reflected property names are intact (drift reported by the adapter)"; missing=1
+  # Matches both the success line and `reflection check FAILED: ...`, so a drift
+  # fails *this* leg for the right reason (the regression branch below) instead of
+  # being misreported as "the check never ran".
+  check "reflection check ran (adapter constructed)" '\[godot-purchase:adapter\] reflection check( FAILED)?:'
+  if grep -qE "$REFLECTION_REGRESSION_RE" "$log"; then
+    printf "  ${COLOR_RED}✗${COLOR_RST} %s\n" "reflected property reads are intact (drift reported by the adapter)"; missing=1
   fi
   check "product-load round-trip completed" '\[godot-purchase:adapter\] products loaded:'
 
@@ -957,7 +965,7 @@ _device_env_shortfall() {  # $1 = capture log, $2 = devicectl console log
   # marker was renamed across the repo boundary — FOV-622 review M2):
   # `reflection check FAILED` = VendoredProp out of sync with ClassDB, and
   # `property '<name>' missing on ` = a reflected read that returned null.
-  if grep -qE "reflection check FAILED|property '.*' missing on " "$log"; then
+  if grep -qE "$REFLECTION_REGRESSION_RE" "$log"; then
     return 1
   fi
   # Nothing at all from the plugin: the GUI app never booted. A locked/screen-off

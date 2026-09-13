@@ -91,7 +91,7 @@ demoted to a non-failing note when `GOD_SMOKE_APPLE_VALIDITY=soft`.
 | # | Assertion | Marker line | Catches |
 |---|---|---|---|
 | 1 | App launched + plugin ran | `[godot-purchase:boot] autoload ready` + `[godot-purchase:boot] initialize(platforms=[APPLE_APPSTORE])` | launch crash, broken/autoload-not-instantiated, dead `_ready()` |
-| 1b | Reflection table matches ClassDB | `[godot-purchase:adapter] reflection check:` | the boot-time `VendoredProp` ↔ ClassDB check never ran (adapter not constructed), or reported a drift — `reflection check FAILED` / `property '<name>' missing on` hard-fail the leg (FOV-622: this class of bug used to look like an empty store) |
+| 1b | Reflection table matches ClassDB | `[godot-purchase:adapter] reflection check:` | the boot-time `VendoredProp` ↔ ClassDB check never ran (adapter not constructed), or reported a drift — `reflection check FAILED`, `property '<name>' missing on` and `did not convert to ` hard-fail the leg (FOV-622: this class of bug used to look like an empty store) |
 | 2 | Apple adapter came up | `[godot-purchase:adapter] APPLE_APPSTORE ready` | adapter throw, `defaultPlatform()` mis-detect, StoreKit listener fail |
 | 3 | Product-load round-trip completed | `[godot-purchase:adapter] products loaded: [<ids>]` | `request_products` never returned, vendor bridge broken |
 | 4 | Known-good product resolved `valid` | `[godot-purchase:adapter] product=<id> valid` | wrong bundle id, product not in App Store Connect, sandbox unreachable |
