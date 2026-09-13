@@ -941,8 +941,17 @@ run_ios_device() {
   done
   kill "$SYSLOG_PID" 2>/dev/null; wait "$SYSLOG_PID" 2>/dev/null; SYSLOG_PID=""
   # Killing the launcher forwards SIGTERM to the app on the device, so the demo
-  # is not left running on the phone.
-  if [ -n "$LAUNCH_PID" ]; then kill "$LAUNCH_PID" 2>/dev/null; wait "$LAUNCH_PID" 2>/dev/null; LAUNCH_PID=""; fi
+  # is not left running on the phone — unless --keep-running asked us not to kill
+  # it (the flag's documented meaning; the device leg used to ignore it, which
+  # matters for the manual purchase check: FOV-622 review F9).
+  if [ -n "$LAUNCH_PID" ]; then
+    if [ $KEEP -eq 1 ]; then
+      info "leaving the app running on the device (--keep-running); the syslog capture has stopped"
+      LAUNCH_PID=""
+    else
+      kill "$LAUNCH_PID" 2>/dev/null; wait "$LAUNCH_PID" 2>/dev/null; LAUNCH_PID=""
+    fi
+  fi
   # syslog first (the markers), then the console (traps / signal notices).
   cat "$syslog" "$WORK/ios_device_console.log" 2>/dev/null > "$LOG"
   return 0

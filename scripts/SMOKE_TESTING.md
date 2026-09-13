@@ -105,7 +105,17 @@ environment.
 ### Purchase-path markers (not asserted by the harness)
 
 No automated leg buys anything, so the approve/finish path is covered manually
-(FOV-623 validation). It prints, on success:
+(FOV-623 validation). Run it with a window long enough for a StoreKit sheet, a
+confirmation and (on a fresh account) a sign-in — the device leg SIGTERMs the
+app when the window closes:
+
+```sh
+GODOT_IOS_APP_STORE_TEAM_ID=… scripts/smoke-test.sh --target ios-device --timeout 300 --keep-running
+```
+
+Tap the demo's button (it falls back to the first registered product the store
+loaded, i.e. `one_token` under the smoke catalog — a consumable, so it leaves no
+entitlement behind). On success the plugin prints:
 
 ```
 [godot-purchase:adapter] transaction=<id> product=<ids> approved
@@ -161,7 +171,7 @@ The hard-#4 ids are `demo_weekly_basic` and `one_token`.
 |---|---|---|
 | `--target` | `macos` | `macos` (P0), `ios` (P1-3, simulator — upstream-blocked on GH-118161), `ios-device` (P1-5, physical device), `android` (P2, `GooglePlayAdapter` + native-build path — errors as not-implemented). Named `--target` (not `--platform`) to avoid colliding with Godot's own `--platform` export flag. |
 | `--no-build` | off | Reuse already-built artifacts: the dylib (`macos`), the sim/device plugin `.a` (`ios`/`ios-device`), and — for `ios-device` — the `.app` from the previous run (no export, no `xcodebuild`). |
-| `--keep-running` | off | Leave godot running after the capture window (don't kill it), and keep the capture log + temp dir for inspection. Per spec §8 — for poking the live app while iterating. |
+| `--keep-running` | off | Leave the app running after the capture window (don't kill it), and keep the capture log + temp dir for inspection. Per spec §8 — for poking the live app while iterating. On `ios-device` the syslog capture still stops at the window; only the app is left alive. |
 | `--timeout` | `30` | Seconds to capture after launch before stopping godot. |
 
 A non-green run always keeps its capture under the printed temp-dir path — the
