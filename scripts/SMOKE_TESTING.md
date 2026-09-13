@@ -91,9 +91,15 @@ demoted to a non-failing note when `GOD_SMOKE_APPLE_VALIDITY=soft`.
 | # | Assertion | Marker line | Catches |
 |---|---|---|---|
 | 1 | App launched + plugin ran | `[godot-purchase:boot] autoload ready` + `[godot-purchase:boot] initialize(platforms=[APPLE_APPSTORE])` | launch crash, broken/autoload-not-instantiated, dead `_ready()` |
+| 1b | Reflection table matches ClassDB | `[godot-purchase:adapter] reflection check:` | the boot-time `VendoredProp` ↔ ClassDB check never ran (adapter not constructed), or reported a drift — `reflection check FAILED` / `property '<name>' missing on` hard-fail the leg (FOV-622: this class of bug used to look like an empty store) |
 | 2 | Apple adapter came up | `[godot-purchase:adapter] APPLE_APPSTORE ready` | adapter throw, `defaultPlatform()` mis-detect, StoreKit listener fail |
 | 3 | Product-load round-trip completed | `[godot-purchase:adapter] products loaded: [<ids>]` | `request_products` never returned, vendor bridge broken |
 | 4 | Known-good product resolved `valid` | `[godot-purchase:adapter] product=<id> valid` | wrong bundle id, product not in App Store Connect, sandbox unreachable |
+
+On the device leg, `products loaded: []` with no plugin-side diagnostic is
+classified `ENV/BLOCKED` (sandbox account / product availability / storefront)
+rather than `FAIL`; a `reflection check FAILED` line is never treated as
+environment.
 
 Correctness rules (from the FOV-512 plan review):
 
@@ -157,7 +163,7 @@ log is the diagnostic (which marker is missing, what StoreKit answered).
 | `IOS_SIM_NAME` | `iPhone 17` | iOS simulator device type to boot (`--target ios`). Matches CDV's `IOS_SIM_NAME` (FOV-468) so the Godot leg reuses the same sim the Cordova leg boots. Override if a different device type is installed. |
 | `IOS_DEVICE` | _first connected_ | Device for `--target ios-device`, as a `devicectl` name, identifier or UDID. Set it when more than one device is plugged in; an unknown value reports `SKIP`. |
 | `GOD_SMOKE_DEVICE_CACHE` | `<demo>/.smoke-ios-device` | `--target ios-device` build cache (exported `.xcodeproj` + `xcodebuild` products). Outside the temp dir on purpose so `--no-build` can reuse them. Gitignored. |
-| `IDEVICESYSLOG` | `idevicesyslog` | Path to the `idevicesyslog` binary (brew `libimobiledevice`) — the marker channel for `--target ios-device`: Godot routes `print()` to os_log on iOS, so `devicectl … launch --console` shows only stderr and cannot carry the `[godot-purchase:*]` markers. A stale `idevicesyslog` connection silently drops messages — restart it when a capture comes back empty. See `../lessons/ios-device-smoke-runs.md`. |
+| `IDEVICESYSLOG` | `idevicesyslog` | Path to the `idevicesyslog` binary (brew `libimobiledevice`) — the marker channel for `--target ios-device`: Godot routes `print()` to os_log on iOS, so `devicectl … launch --console` shows only stderr and cannot carry the `[godot-purchase:*]` markers. A stale `idevicesyslog` connection silently drops messages — restart it when a capture comes back empty. See `/opt/shared/knowledge/iaptic/ios-device-testing.md`. |
 
 `GOD_SMOKE_CATALOG` is set **by the script** (don't pass it yourself) to point
 `shop.gd` at `iap_catalog.smoke.tres`.

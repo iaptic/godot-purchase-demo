@@ -108,7 +108,7 @@ IOS_TEAM_ID="${GODOT_IOS_APP_STORE_TEAM_ID:-}"
 # idevicesyslog (libimobiledevice) is the marker channel: on iOS Godot writes
 # print() to os_log, so `devicectl … launch --console` carries only stderr.
 # A stale connection silently drops messages — restart it on an empty capture
-# (lessons/ios-device-smoke-runs.md).
+# (/opt/shared/knowledge/iaptic/ios-device-testing.md).
 IDEVICESYSLOG="${IDEVICESYSLOG:-idevicesyslog}"
 # Export + xcodebuild take minutes, so their artifacts live outside $WORK (which
 # cleanup deletes): that is what lets --no-build reuse the built .app.
@@ -608,6 +608,14 @@ assert_markers() {
 
   check "app launched + plugin ran (autoload ready)" '\[godot-purchase:boot\] autoload ready'
   check "plugin initialized" '\[godot-purchase:boot\] initialize\(platforms=\[APPLE_APPSTORE\]\)'
+  # The adapter validates its reflected property names against ClassDB on every
+  # boot (FOV-622). Assert that it *ran* — so a leg where the adapter is never
+  # constructed cannot pass vacuously — and hard-fail when it reports a mismatch:
+  # a reflection drift is a plugin regression, never an environment shortfall.
+  check "reflection table matches ClassDB" '\[godot-purchase:adapter\] reflection check:'
+  if grep -qE "reflection check FAILED|property '.*' missing on " "$log"; then
+    printf "  ${COLOR_RED}✗${COLOR_RST} %s\n" "reflected property names are intact (drift reported by the adapter)"; missing=1
+  fi
   check "product-load round-trip completed" '\[godot-purchase:adapter\] products loaded:'
 
   # #2 is success-path only. If `load failed` fired, the adapter never came up
@@ -944,17 +952,25 @@ _device_env_shortfall() {  # $1 = capture log, $2 = devicectl console log
   # console can tell us — the idevicesyslog capture is whole-device and carries
   # unrelated processes' assertion chatter.
   grep -qE 'App terminated due to signal (4|5|6|9|10|11)|SIGTRAP|EXC_BREAKPOINT|Fatal error|Assertion failed' "$console" 2>/dev/null && return 1
+  # Plugin regressions are never environment. Keyed on the plugin's purpose-built
+  # stable lines (not on incidental message text, which is what broke when a
+  # marker was renamed across the repo boundary — FOV-622 review M2):
+  # `reflection check FAILED` = VendoredProp out of sync with ClassDB, and
+  # `property '<name>' missing on ` = a reflected read that returned null.
+  if grep -qE "reflection check FAILED|property '.*' missing on " "$log"; then
+    return 1
+  fi
   # Nothing at all from the plugin: the GUI app never booted. A locked/screen-off
   # device still reports a successful launch from devicectl.
   if ! grep -q '\[godot-purchase:' "$log"; then
     ENV_REASON="the app produced no plugin output — device locked/screen off (devicectl still reports a launch) or the engine never booted"
     return 0
   fi
-  # StoreKit returned no products. The adapter prints a diagnostic when it drops
-  # a product it *did* receive, so an explicit drop stays a plugin failure while
-  # an empty store answer is environment (sandbox account / product / storefront).
-  if grep -qE '\[godot-purchase:adapter\] products loaded: \[\]' "$log" \
-     && ! grep -qE 'load failed: product with empty product_id' "$log"; then
+  # StoreKit returned no products: environment (sandbox account / product
+  # availability / storefront). A name drift that makes the adapter drop products
+  # is caught above by its own stable line, so this no longer depends on the
+  # wording of the drop diagnostic.
+  if grep -qE '\[godot-purchase:adapter\] products loaded: \[\]' "$log"; then
     if grep -qE 'No account for (TransactionQuery|SubscriptionStatusQuery)' "$log"; then
       ENV_REASON="no sandbox account on the device (storekitd: 'No account for TransactionQuery') — StoreKit answers 0 products, so #4 cannot be asserted"
     else
