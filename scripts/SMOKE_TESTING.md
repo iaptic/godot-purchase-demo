@@ -91,15 +91,31 @@ demoted to a non-failing note when `GOD_SMOKE_APPLE_VALIDITY=soft`.
 | # | Assertion | Marker line | Catches |
 |---|---|---|---|
 | 1 | App launched + plugin ran | `[godot-purchase:boot] autoload ready` + `[godot-purchase:boot] initialize(platforms=[APPLE_APPSTORE])` | launch crash, broken/autoload-not-instantiated, dead `_ready()` |
-| 1b | Reflection table matches ClassDB | `[godot-purchase:adapter] reflection check:` | the boot-time `VendoredProp` ↔ ClassDB check never ran (adapter not constructed), or reported a drift — `reflection check FAILED`, `property '<name>' missing on` and `did not convert to ` hard-fail the leg (FOV-622: this class of bug used to look like an empty store) |
+| 1b | Reflection check ran (adapter constructed) | `[godot-purchase:adapter] reflection check( FAILED)?:` | the boot-time `VendoredProp` ↔ ClassDB check never ran (adapter not constructed), or reported a drift — `reflection check FAILED`, `property '<name>' missing on` and `did not convert to ` hard-fail the leg (FOV-622: this class of bug used to look like an empty store) |
 | 2 | Apple adapter came up | `[godot-purchase:adapter] APPLE_APPSTORE ready` | adapter throw, `defaultPlatform()` mis-detect, StoreKit listener fail |
 | 3 | Product-load round-trip completed | `[godot-purchase:adapter] products loaded: [<ids>]` | `request_products` never returned, vendor bridge broken |
 | 4 | Known-good product resolved `valid` | `[godot-purchase:adapter] product=<id> valid` | wrong bundle id, product not in App Store Connect, sandbox unreachable |
 
 On the device leg, `products loaded: []` with no plugin-side diagnostic is
 classified `ENV/BLOCKED` (sandbox account / product availability / storefront)
-rather than `FAIL`; a `reflection check FAILED` line is never treated as
+rather than `FAIL`; a reflection-regression line (`reflection check FAILED`,
+`property '<name>' missing on`, `did not convert to `) is never treated as
 environment.
+
+### Purchase-path markers (not asserted by the harness)
+
+No automated leg buys anything, so the approve/finish path is covered manually
+(FOV-623 validation). It prints, on success:
+
+```
+[godot-purchase:adapter] transaction=<id> product=<ids> approved
+[godot-purchase:adapter] transaction=<id> finished
+```
+
+Without these a successful purchase produced no output at all, i.e. a capture
+identical to a run where nothing was bought. The demo's own
+`[shop] Pro unlocked!` never fires: `shop.gd` gates it on
+`IapTransaction.has_product()`, which is still a stub returning `false`.
 
 Correctness rules (from the FOV-512 plan review):
 
