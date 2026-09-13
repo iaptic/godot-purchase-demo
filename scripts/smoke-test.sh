@@ -25,17 +25,18 @@
 #        [godot-purchase:adapter] product=<id> valid
 #
 # Usage:
-#   scripts/smoke-test.sh                            # macOS (the only P0 target)
+#   scripts/smoke-test.sh                            # macOS (the default target)
 #   scripts/smoke-test.sh --target macos             # explicit
 #   scripts/smoke-test.sh --target macos --no-build  # reuse the built dylib
 #   scripts/smoke-test.sh --target ios               # iOS sim (P1-3):
 #                                                     # export→xcodebuild→simctl launch
+#   scripts/smoke-test.sh --target ios-device        # iOS device (P1-5):
+#                                                     # export→xcodebuild→devicectl
+#                                                     # install/launch→idevicesyslog
 #   scripts/smoke-test.sh --timeout 45               # seconds to capture after launch
 #   scripts/smoke-test.sh --keep-running             # don't tear down at end
 #   GODOT_IOS_APP_STORE_TEAM_ID=XXXXXXXXXX scripts/smoke-test.sh --target ios
 #   GOD_SMOKE_APPLE_VALIDITY=soft scripts/smoke-test.sh
-#
-# Exit code: 0 only if every selected target passed the hard assertions.
 #
 # Prerequisites (host precheck runs in the script):
 #   - macOS on arm64 (the .gdextension ships macos.arm64 only).
@@ -47,7 +48,17 @@
 #     the iOS export template (install via Godot → Manage Export Templates).
 #     addons/godot-purchase/bin/libgodot-purchase-sim.a is gitignored; built
 #     if absent (xcodebuild for iOS Simulator from the sibling plugin repo).
-# Exit code: 0 only if every selected target passed the hard assertions.
+#   - ios-device: a paired + connected (unlocked) iPhone with Developer Mode on,
+#     GODOT_IOS_APP_STORE_TEAM_ID, the iOS export template, a device-signed
+#     addons/godot-purchase/bin/libgodot-purchase.a (gitignored; built if
+#     absent), and `idevicesyslog` (brew install libimobiledevice) — on iOS
+#     Godot's print() goes to os_log, so devicectl's console carries only
+#     stderr. See scripts/SMOKE_TESTING.md.
+#
+# Exit codes: 0 all green (a SKIPped target is not a failure), 1 an assertion /
+# build / launch failed, 2 usage or host-precheck failure, 3 the target was
+# ENV/BLOCKED — the environment (no sandbox account, no products, signing) could
+# not be exercised, which is not a plugin regression (FOV-622 review M3).
 
 set -uo pipefail
 
@@ -74,6 +85,11 @@ DYLIB_REL="addons/godot-purchase/bin/libgodot-purchase.dylib"
 # exported Xcode project before xcodebuild, so the simulator app links the
 # sim-compatible plugin objects. Gitignored like the dylib.
 SIM_A_REL="addons/godot-purchase/bin/libgodot-purchase-sim.a"
+# iOS device static lib (P1-5): the `.gdextension`'s ios.arm64 entry points at
+# this file, and `godot --export-release iOS` copies it into the exported Xcode
+# project. Not to be confused with the sim .a — the device linker rejects the
+# sim slice and the device route must not swap the other one in. Gitignored.
+DEVICE_A_REL="addons/godot-purchase/bin/libgodot-purchase.a"
 # Known-good App Store Connect sandbox products under bundle cc.fovea.subsdemo
 # (FOV-478; CDV goodid_for hard-asserts these for iOS). Hard-#4 requires at
 # least one to resolve `valid`.
@@ -88,6 +104,25 @@ IOS_SIM_NAME="${IOS_SIM_NAME:-iPhone 17}"
 # before `godot --export-release iOS`. Set GODOT_IOS_APP_STORE_TEAM_ID in the
 # shell env (or your CI secret store) before running --target ios.
 IOS_TEAM_ID="${GODOT_IOS_APP_STORE_TEAM_ID:-}"
+# ── iOS device leg (P1-5, FOV-623) ───────────────────────────────────────────
+# idevicesyslog (libimobiledevice) is the marker channel: on iOS Godot writes
+# print() to os_log, so `devicectl … launch --console` carries only stderr.
+# A stale connection silently drops messages — restart it on an empty capture
+# (lessons/ios-device-smoke-runs.md).
+IDEVICESYSLOG="${IDEVICESYSLOG:-idevicesyslog}"
+# Export + xcodebuild take minutes, so their artifacts live outside $WORK (which
+# cleanup deletes): that is what lets --no-build reuse the built .app.
+DEVICE_CACHE="${GOD_SMOKE_DEVICE_CACHE:-$DEMO_DIR/.smoke-ios-device}"
+# Device to install/launch on: a devicectl name, identifier or UDID. Empty picks
+# the connected device; set it when more than one is plugged in.
+IOS_DEVICE="${IOS_DEVICE:-}"
+DEVICE_ID=""      # devicectl identifier of the selected device
+DEVICE_UDID=""    # its hardware UDID (idevicesyslog -u)
+BUNDLE_ID=""      # read from the built .app's Info.plist
+SYSLOG_PID=""     # idevicesyslog capture process
+LAUNCH_PID=""     # `devicectl … launch --console` process (killing it stops the app)
+# Why a device run is ENV/BLOCKED rather than FAIL — surfaced in the summary row.
+ENV_REASON=""
 TARGET_SEL="macos"
 NO_BUILD=0
 KEEP=0
@@ -103,10 +138,10 @@ IOS_LOGPID=""
 IOS_LAUNCHPID=""
 SIM_UDID=""
 SIM_BOOTED=0
-# export_presets.cfg swap-in state (M1): if run_ios swaps the demo dir's
-# export_presets.cfg with a Team-ID-rewritten copy, this flag is set so the
-# EXIT trap restores the original even on a hard kill / `set -u` abort in the
-# narrow window between swap-in and the sequential restore. The original is
+# export_presets.cfg swap-in state (M1): if run_ios / run_ios_device swaps the
+# demo dir's export_presets.cfg with a Team-ID-rewritten copy, this flag is set
+# so the EXIT trap restores the original even on a hard kill / `set -u` abort in
+# the narrow window between swap-in and the sequential restore. The original is
 # backed up at $WORK/export_presets.orig.cfg.
 PRESETS_SWAPPED=0
 HEADLESS=0
@@ -119,6 +154,11 @@ cleanup() {
   [ -n "$GODOT_PID" ]    && kill "$GODOT_PID" 2>/dev/null
   [ -n "$IOS_LOGPID" ]   && kill "$IOS_LOGPID" 2>/dev/null
   [ -n "$IOS_LAUNCHPID" ] && kill "$IOS_LAUNCHPID" 2>/dev/null
+  # ios-device leg: stopping the launcher forwards SIGTERM to the app on the
+  # device (devicectl forwards catchable signals), so the app is not left
+  # running on the phone when the harness is interrupted.
+  [ -n "$SYSLOG_PID" ]   && kill "$SYSLOG_PID" 2>/dev/null
+  [ -n "$LAUNCH_PID" ]   && kill "$LAUNCH_PID" 2>/dev/null
   if [ $SIM_BOOTED -eq 1 ] && [ -n "$SIM_UDID" ]; then
     xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1
   fi
@@ -147,7 +187,7 @@ while [ $# -gt 0 ]; do
     --keep-running) KEEP=1; shift;;
     --timeout)      CAPTURE_SECS="$2"; shift 2;;
     --headless)     HEADLESS=1; shift;;
-    -h|--help)      sed -n '2,48p' "$0"; exit 0;;
+    -h|--help)      awk 'NR>1 && /^set -uo pipefail/{exit} NR>1' "$0"; exit 0;;
     *) echo "unknown arg: $1" >&2; exit 2;;
   esac
 done
@@ -157,7 +197,7 @@ done
 validate_sel() {  # $1=value $2=label $3=allowed-regex
   [[ "$1" =~ $3 ]] || { echo "invalid $2: '$1' (expected: $3)" >&2; exit 2; }
 }
-validate_sel "$TARGET_SEL" "--target" '^(macos|ios|android)$'
+validate_sel "$TARGET_SEL" "--target" '^(macos|ios|ios-device|android)$'
 
 # Headless trap (hard guard, spec §6.1 / §11 B2): defaultPlatform() returns
 # Platform.TEST when DisplayServer.getName() == "headless" (IapStore.swift), so
@@ -177,15 +217,20 @@ if [ "$TARGET_SEL" = "android" ]; then
   exit 2
 fi
 
-# results table
+# results table. SKIP = the target is not runnable on this host (no device);
+# ENV/BLOCKED = it ran but the environment (sandbox account, products, signing)
+# could not be exercised — neither is a plugin regression, and both are kept out
+# of the FAIL count so a red run stays meaningful (FOV-622 review M3).
 declare -a RESULTS=()
-PASS=0; FAIL=0; SOFT=0
+PASS=0; FAIL=0; SOFT=0; SKIP=0; BLOCKED=0
 
 add_result() {  # $1=target $2=status [$3=detail]
   RESULTS+=("$1|$2|${3:-}")
   case "$2" in
     PASS) PASS=$((PASS+1));;
     "PASS (soft)") PASS=$((PASS+1)); SOFT=$((SOFT+1));;
+    SKIP) SKIP=$((SKIP+1));;
+    "ENV/BLOCKED") BLOCKED=$((BLOCKED+1));;
     *) FAIL=$((FAIL+1));;
   esac
 }
@@ -262,14 +307,7 @@ for devs in d["devices"].values():
   # run_ios rewrites it into a temp copy before `godot --export-release iOS`.
   # We check the env is set here so the precheck fails early instead of at
   # export time.
-  if [ -z "$IOS_TEAM_ID" ]; then
-    warn "GODOT_IOS_APP_STORE_TEAM_ID not set — export_presets.cfg has a non-secret placeholder; set your 10-char Apple Team ID in the env before --target ios (never commit it)"
-    return 1
-  fi
-  if [ ${#IOS_TEAM_ID} -ne 10 ]; then
-    warn "GODOT_IOS_APP_STORE_TEAM_ID is '${#IOS_TEAM_ID}' chars, expected 10 — Apple Team IDs are a 10-character string"
-    return 1
-  fi
+  _ensure_team_id "--target ios" || return 1
 
   # Plugin sim .a — P1-0 built the device .a only; the simulator needs its own
   # slice (iOS-device arm64 code is rejected by the iOS Simulator linker). The
@@ -278,46 +316,206 @@ for devs in d["devices"].values():
   local sim_a="$DEMO_DIR/$SIM_A_REL"
   if [ ! -f "$sim_a" ]; then
     if [ $NO_BUILD -eq 1 ]; then warn "sim .a missing and --no-build set: $sim_a"; return 1; fi
-    _build_ios_sim_lib "$sim_a" || return 1
+    _build_ios_lib "$sim_a" 'generic/platform=iOS Simulator' Debug-iphonesimulator ios_sim || return 1
   fi
   return 0
 }
 
-# Build the plugin's iOS-simulator static .a from the sibling plugin repo.
-# P1-0's flow was `xcodebuild -destination 'generic/platform=iOS'` → `ar rcs`;
-# this mirrors it for `-destination 'generic/platform=iOS Simulator'`. The
-# SwiftGodot code-generator plugin and macro validation must be skipped
+# ─── iOS device precheck (P1-5, FOV-623) ────────────────────────────────────
+# Everything the devicectl route needs that is not the plugin: a paired +
+# connected device, a Team ID, the export template, idevicesyslog (the marker
+# channel) and a device-signed plugin .a. Reported as SKIP when there is no
+# device to run on and as ENV/BLOCKED when the environment is at fault, so a
+# red run is not mistaken for a plugin regression (FOV-622 review M3).
+# Returns: 0 = ready, 1 = SKIP (no device), 2 = ENV/BLOCKED, 3 = FAIL (the
+# plugin's own .a does not build). Sets ENV_REASON for the 2 case.
+ensure_ios_device() {
+  command -v xcrun >/dev/null 2>&1 || { ENV_REASON="xcrun not found (Xcode / Command Line Tools missing)"; warn "${ENV_REASON}"; return 2; }
+  command -v "$IDEVICESYSLOG" >/dev/null 2>&1 || {
+    ENV_REASON="idevicesyslog not found — Godot's print() reaches os_log on iOS, so it is the only marker channel (brew install libimobiledevice, or set IDEVICESYSLOG=)"
+    warn "${ENV_REASON}"; return 2; }
+
+  # Paired + connected device. A paired-but-unplugged device cannot be installed
+  # to, and this target is local/agent-only, so its absence is a SKIP.
+  local dev_json="$WORK/devices.json"
+  xcrun devicectl list devices --json-output "$dev_json" >/dev/null 2>&1 \
+    || { ENV_REASON="xcrun devicectl list devices failed"; warn "${ENV_REASON}"; return 2; }
+  # $IOS_DEVICE is passed as argv, not interpolated into the Python source
+  # (same pattern as $IOS_SIM_NAME above).
+  local dev_info
+  dev_info="$(python3 -c '
+import sys, json
+sel, path = sys.argv[1], sys.argv[2]
+devices = json.load(open(path)).get("result", {}).get("devices", [])
+matches = []
+for d in devices:
+    props, conn = d.get("deviceProperties", {}), d.get("connectionProperties", {})
+    name, ident = props.get("name", ""), d.get("identifier", "")
+    udid = d.get("hardwareProperties", {}).get("udid", "")
+    if sel and sel not in (name, ident, udid):
+        continue
+    if props.get("developerModeStatus") != "enabled":
+        matches.append("no-developer-mode|%s|%s|%s" % (name, ident, udid)); continue
+    if conn.get("pairingState") != "paired":
+        matches.append("unpaired|%s|%s|%s" % (name, ident, udid)); continue
+    if conn.get("tunnelState") != "connected":
+        matches.append("not-connected|%s|%s|%s" % (name, ident, udid)); continue
+    print("ok|%s|%s|%s" % (name, ident, udid)); sys.exit()
+if matches:
+    print(matches[0])
+' "$IOS_DEVICE" "$dev_json" 2>/dev/null)"
+  local state dev_name
+  IFS='|' read -r state dev_name DEVICE_ID DEVICE_UDID <<< "$dev_info"
+  case "$state" in
+    ok)
+      info "device: $dev_name ($DEVICE_UDID)";;
+    no-developer-mode)
+      ENV_REASON="device '$dev_name' is paired but Developer Mode is off (Settings → Privacy & Security → Developer Mode)"
+      warn "${ENV_REASON}"; return 2;;
+    unpaired)
+      ENV_REASON="device '$dev_name' is not paired — accept the trust prompt on the device (or 'xcrun devicectl manage pair')"
+      warn "${ENV_REASON}"; return 2;;
+    not-connected)
+      warn "device '$dev_name' is paired but not connected — plug it in (devicectl state 'connected')"
+      return 1;;
+    *)
+      warn "no paired+connected iOS device${IOS_DEVICE:+ matching '$IOS_DEVICE'} (see 'xcrun devicectl list devices')"
+      return 1;;
+  esac
+
+  _ensure_team_id "--target ios-device" || { ENV_REASON="GODOT_IOS_APP_STORE_TEAM_ID missing or not 10 chars"; return 2; }
+  _ios_template_zip >/dev/null || { ENV_REASON="no Godot iOS export template installed"; return 2; }
+
+  # --no-build reuses the .app a previous run left in the cache.
+  if [ $NO_BUILD -eq 1 ] && [ -z "$(_device_cached_app)" ]; then
+    ENV_REASON="--no-build: no cached device .app under $DEVICE_CACHE (run once without --no-build: export + xcodebuild produce it)"
+    warn "${ENV_REASON}"; return 2
+  fi
+
+  # Plugin device .a — the .gdextension's ios.arm64 entry; `godot
+  # --export-release iOS` copies it into the exported Xcode project. Rebuilt
+  # when missing or older than the plugin source: this artifact *is* the plugin
+  # under test, so a stale one would smoke-test code that is no longer in the
+  # tree. A build failure is a plugin failure (FAIL), not environment drift.
+  local dev_a="$DEMO_DIR/$DEVICE_A_REL"
+  if [ ! -f "$dev_a" ] || _plugin_source_newer_than "$dev_a"; then
+    if [ $NO_BUILD -eq 1 ]; then
+      ENV_REASON="device .a missing or older than the plugin source, and --no-build is set: $dev_a"
+      warn "${ENV_REASON}"; return 2
+    fi
+    _build_ios_lib "$dev_a" 'generic/platform=iOS' Debug-iphoneos ios_device || return 3
+  fi
+  return 0
+}
+
+# The .app from the current/last device run. Export + xcodebuild artifacts live
+# outside $WORK (which cleanup deletes) precisely so --no-build can reuse them.
+_device_cached_app() {
+  find "$DEVICE_CACHE/dd/Build/Products" -name '*.app' -path '*Debug-iphoneos*' \
+    -not -path '*Intermediates*' -print -quit 2>/dev/null
+}
+
+# Signing / provisioning / destination failures in an xcodebuild log are
+# environment state (Apple ID not signed into Xcode, device UDID not yet in the
+# team profile, expired profile, device unplugged), not plugin regressions.
+_xcodebuild_env_failure() {  # $1 = xcodebuild log
+  grep -qE 'No profiles for|No signing certificate|requires a development team|Provisioning profile .* (does not|doesn.t) (include|support)|Unable to find a destination matching|Failed to register bundle identifier' "$1"
+}
+
+# Export the demo to an iOS Xcode project at $1. The Team ID is rewritten into a
+# temp copy of export_presets.cfg, which is swapped into the demo dir for the
+# export and restored right after; M1: the EXIT trap restores it too if we die
+# in that window, so the real Team ID cannot leak into the working tree. $2 =
+# log file.
+_export_ios_xcodeproj() {
+  local xcodeproj="$1" log="$2"
+  local tmp_presets="$WORK/export_presets.cfg"
+  cp "$DEMO_DIR/export_presets.cfg" "$tmp_presets" || { warn "cannot read $DEMO_DIR/export_presets.cfg"; return 1; }
+  # m6: verify the placeholder is present before sed, so a changed file / an
+  # already-written real Team ID surfaces as a clear error instead of silently
+  # exporting with a stale value.
+  grep -q 'application/app_store_team_id="XXXXXXXXXX"' "$tmp_presets" \
+    || { warn "export_presets.cfg placeholder not found — file changed or Team ID already written"; return 1; }
+  # Replace the placeholder Team ID with the real one from the env. sed -i ''
+  # is the macOS in-place form (GNU sed uses -i without the separate empty arg).
+  sed -i '' "s/application\/app_store_team_id=\"XXXXXXXXXX\"/application\/app_store_team_id=\"$IOS_TEAM_ID\"/" "$tmp_presets"
+  grep -q "application/app_store_team_id=\"$IOS_TEAM_ID\"" "$tmp_presets" \
+    || { warn "Team ID substitution failed in $tmp_presets"; return 1; }
+  # Godot reads export_presets.cfg from the project dir; we can't override the
+  # path via CLI, so temporarily swap it in the demo dir for the export, then
+  # restore the original.
+  local orig_presets="$DEMO_DIR/export_presets.cfg"
+  cp "$orig_presets" "$WORK/export_presets.orig.cfg"
+  cp "$tmp_presets" "$orig_presets"
+  PRESETS_SWAPPED=1
+  ( cd "$DEMO_DIR" && "$GODOT" --headless --export-release "iOS" "$xcodeproj" >"$log" 2>&1 )
+  local export_rc=$?
+  cp "$WORK/export_presets.orig.cfg" "$orig_presets"
+  PRESETS_SWAPPED=0  # sequential restore done; clear the trap-flag
+  [ $export_rc -eq 0 ] || { warn "godot --export-release iOS failed (see $log)"; return 1; }
+  return 0
+}
+
+# 10-char Apple Team ID for the iOS export (never committed; also used by
+# xcodebuild for signing). $1 = the target being prepared, for the message.
+_ensure_team_id() {
+  if [ -z "$IOS_TEAM_ID" ]; then
+    warn "GODOT_IOS_APP_STORE_TEAM_ID not set — export_presets.cfg has a non-secret placeholder; set your 10-char Apple Team ID in the env before $1 (never commit it)"
+    return 1
+  fi
+  if [ ${#IOS_TEAM_ID} -ne 10 ]; then
+    warn "GODOT_IOS_APP_STORE_TEAM_ID is '${#IOS_TEAM_ID}' chars, expected 10 — Apple Team IDs are a 10-character string"
+    return 1
+  fi
+  return 0
+}
+
+# True when a plugin source file is newer than the built artifact $1 — a stale
+# .a/.dylib would smoke-test code that is no longer in the tree.
+_plugin_source_newer_than() {
+  [ -n "$PLUGIN_DIR" ] || return 1
+  [ -n "$(find "$PLUGIN_DIR/Sources" "$PLUGIN_DIR/Vendor" "$PLUGIN_DIR/Package.swift" \
+            -newer "$1" -print -quit 2>/dev/null)" ]
+}
+
+# Build the plugin's iOS static .a from the sibling plugin repo for one
+# destination. P1-0's flow was `xcodebuild -destination 'generic/platform=iOS'`
+# → `ar rcs`; the simulator mirrors it with 'generic/platform=iOS Simulator'.
+# The SwiftGodot code-generator plugin and macro validation must be skipped
 # (-skipPackagePluginValidation -skipMacroValidation) or xcodebuild rejects
 # them for the iOS-Simulator build context.
-_build_ios_sim_lib() {  # $1 = output .a path
-  local out="$1"
-  [ -d "$PLUGIN_DIR" ] || { warn "plugin dir not found at $PLUGIN_DIR (needed to build the sim .a)"; return 1; }
-  command -v xcodebuild >/dev/null 2>&1 || { warn "xcodebuild not found (needed to build the sim .a)"; return 1; }
-  info "sim .a missing (gitignored) — building from $PLUGIN_DIR …"
-  local dd="$WORK/ios_sim_build"
+# $1 = output .a path, $2 = xcodebuild -destination, $3 = products subdir
+# (Debug-iphoneos / Debug-iphonesimulator), $4 = label (log/dd naming).
+_build_ios_lib() {
+  local out="$1" dest="$2" prod_sub="$3" label="$4"
+  [ -d "$PLUGIN_DIR" ] || { warn "plugin dir not found at $PLUGIN_DIR (needed to build the $label .a)"; return 1; }
+  command -v xcodebuild >/dev/null 2>&1 || { warn "xcodebuild not found (needed to build the $label .a)"; return 1; }
+  info "$label .a missing/stale (gitignored) — building from $PLUGIN_DIR …"
+  local dd="$WORK/${label}_build" log="$WORK/${label}_build.log"
   ( cd "$PLUGIN_DIR" && \
     xcodebuild -scheme godot-purchase \
-      -destination 'generic/platform=iOS Simulator' \
+      -destination "$dest" \
       -configuration Debug build \
       -derivedDataPath "$dd" \
       -skipPackagePluginValidation -skipMacroValidation \
-      >/dev/null 2>&1 ) || { warn "xcodebuild (iOS Simulator) failed — see $WORK/ios_sim_build.log"; return 1; }
+      >"$log" 2>&1 ) || { warn "xcodebuild ($label: $dest) failed — see $log"; return 1; }
   # Archive the runtime .o's (same modules as P1-0's device .a flow).
-  local prod="$dd/Build/Products/Debug-iphonesimulator"
+  local prod="$dd/Build/Products/$prod_sub"
   local objs="" obj
   for obj in godot-purchase.o godot-purchase-vendor-apple.o SwiftGodot.o SwiftGodotRuntime.o ExtensionApi.o GDExtension.o; do
     [ -f "$prod/$obj" ] && objs="$objs $prod/$obj"
   done
-  [ -n "$objs" ] || { warn "sim build produced no .o files in $prod"; return 1; }
+  [ -n "$objs" ] || { warn "$label build produced no .o files in $prod"; return 1; }
   mkdir -p "$(dirname "$out")"
-  ar rcs "$out" $objs 2>/dev/null || { warn "ar rcs failed for sim .a"; return 1; }
-  info "sim .a built + copied to $SIM_A_REL"
+  ar rcs "$out" $objs 2>/dev/null || { warn "ar rcs failed for the $label .a"; return 1; }
+  info "$label .a built + copied to ${out#$DEMO_DIR/}"
   return 0
 }
 
-_detect_template_sim_arch() {
-  # Sends diagnostics to stderr so the caller's $() captures only the arch
-  # string on stdout (warn() writes to stdout, which would pollute the capture).
+# Path to the installed Godot iOS export template zip (only --export-release
+# consumes it). Diagnostics go to stderr so the caller's $() captures only the
+# path.
+_ios_template_zip() {
   local _w; _w() { printf "${COLOR_YLW}! %s${COLOR_RST}\n" "$*" >&2; }
   local ver; ver="$("$GODOT" --version 2>/dev/null)"
   local base="$HOME/Library/Application Support/Godot/export_templates"
@@ -331,6 +529,14 @@ _detect_template_sim_arch() {
     zip="$(ls "$base/"*/ios.zip 2>/dev/null | tail -1)"
   fi
   [ -n "$zip" ] || { _w "no iOS export template found — install via Godot → Editor → Manage Export Templates"; return 1; }
+  printf '%s\n' "$zip"
+}
+
+_detect_template_sim_arch() {
+  # Sends diagnostics to stderr so the caller's $() captures only the arch
+  # string on stdout (warn() writes to stdout, which would pollute the capture).
+  local _w; _w() { printf "${COLOR_YLW}! %s${COLOR_RST}\n" "$*" >&2; }
+  local zip; zip="$(_ios_template_zip)" || return 1
   # Extract the sim slice. Godot 4.7 ships `ios-arm64_x86_64-simulator` as the
   # only sim slice dir; a future arm64-only template might use `ios-arm64-simulator`.
   # m8: list the xcframework's sim slice dirs from the zip and pick the first,
@@ -466,34 +672,7 @@ run_ios() {
   # godot --export-release iOS → .xcodeproj. The export path basename becomes
   # the Xcode scheme name, so use a stable name (not a random tmp path).
   info "exporting iOS Xcode project → $xcodeproj"
-  local tmp_presets="$WORK/export_presets.cfg"
-  cp "$DEMO_DIR/export_presets.cfg" "$tmp_presets"
-  # m6: verify the placeholder is present before sed, so a changed file / an
-  # already-written real Team ID surfaces as a clear error instead of silently
-  # exporting with a stale value.
-  grep -q 'application/app_store_team_id="XXXXXXXXXX"' "$tmp_presets" \
-    || { warn "export_presets.cfg placeholder not found — file changed or Team ID already written"; return 1; }
-  # Replace the placeholder Team ID with the real one from the env. sed -i ''
-  # is the macOS in-place form (GNU sed uses -i without the separate empty arg).
-  sed -i '' "s/application\/app_store_team_id=\"XXXXXXXXXX\"/application\/app_store_team_id=\"$IOS_TEAM_ID\"/" "$tmp_presets"
-  grep -q "application/app_store_team_id=\"$IOS_TEAM_ID\"" "$tmp_presets" \
-    || { warn "Team ID substitution failed in $tmp_presets"; return 1; }
-  # Godot reads export_presets.cfg from the project dir; we can't override the
-  # path via CLI, so temporarily swap it in the demo dir for the export, then
-  # restore the original. M1: the EXIT trap (cleanup) also restores from
-  # $WORK/export_presets.orig.cfg if PRESETS_SWAPPED is still 1 — so a hard kill
-  # / `set -u` abort in the window between swap-in and the sequential restore
-  # below does not leak the real Team ID into the working tree.
-  local orig_presets="$DEMO_DIR/export_presets.cfg"
-  cp "$orig_presets" "$WORK/export_presets.orig.cfg"
-  cp "$tmp_presets" "$orig_presets"
-  PRESETS_SWAPPED=1
-  ( cd "$DEMO_DIR" && "$GODOT" --headless --export-release "iOS" "$xcodeproj" \
-      >"$WORK/ios_export.log" 2>&1 )
-  local export_rc=$?
-  cp "$WORK/export_presets.orig.cfg" "$orig_presets"
-  PRESETS_SWAPPED=0  # sequential restore done; clear the trap-flag
-  [ $export_rc -eq 0 ] || { warn "godot --export-release iOS failed (see $WORK/ios_export.log)"; return 1; }
+  _export_ios_xcodeproj "$xcodeproj" "$WORK/ios_export.log" || return 1
   info "exported: $(basename "$xcodeproj")"
 
   # ── 2. Swap the plugin .a: the device .a (from P1-0) is iOS-device arm64; the
@@ -577,7 +756,7 @@ for devs in d["devices"].values():
     if [ -n "$booted" ]; then
       info "a different sim ($booted) is booted — booting $SIM_UDID instead"
     else
-      info "booting simulator $SIM_UDID…"
+      info "booting simulator ${SIM_UDID}…"
     fi
     # m5: check boot exit — "already booted" races would otherwise set
     # SIM_BOOTED=1 and cleanup would shutdown a sim we didn't start.
@@ -650,11 +829,187 @@ run_ios_combo() {
   esac
 }
 
+# ─── iOS device target (P1-5, FOV-623) ───────────────────────────────────────
+# The path verified by the P1-4 spike (FOV-622): export → device `xcodebuild
+# -allowProvisioningUpdates` → `devicectl device install` → `devicectl device
+# process launch` with the catalog injected → `idevicesyslog` capture →
+# assert_markers. No sim .a swap: the export ships the device slice.
+# Returns: 0 = ran, 1 = FAIL (build/install/launch), 2 = ENV/BLOCKED.
+run_ios_device() {
+  LOG="$WORK/ios_device.log"
+  local xcodeproj="$DEVICE_CACHE/ios_export.xcodeproj"
+  local dd="$DEVICE_CACHE/dd"
+  local app="" scheme
+
+  if [ $NO_BUILD -eq 1 ]; then
+    app="$(_device_cached_app)"
+    info "reusing cached app: ${app#$DEVICE_CACHE/}"
+  else
+    # ── 1. Export → .xcodeproj (Team ID swapped in from the env, restored after).
+    mkdir -p "$DEVICE_CACHE"
+    info "exporting iOS Xcode project → $xcodeproj"
+    _export_ios_xcodeproj "$xcodeproj" "$WORK/ios_device_export.log" || return 1
+    info "exported: $(basename "$xcodeproj")"
+
+    # ── 2. Build the device slice. -allowProvisioningUpdates lets the team
+    # provisioning profile pick up a newly-plugged device's UDID (needed once
+    # per device); Debug is the configuration the P1-4 flow verified, and the
+    # SIGTRAP/regression signal is configuration-independent (`assert` survives
+    # -O, nothing sets -Ounchecked).
+    scheme="$(basename "$xcodeproj" .xcodeproj)"
+    info "xcodebuild → .app (device arm64)…"
+    ( xcodebuild -project "$xcodeproj" -scheme "$scheme" \
+        -configuration Debug -destination 'generic/platform=iOS' \
+        -derivedDataPath "$dd" -allowProvisioningUpdates \
+        build >"$WORK/ios_device_xcbuild.log" 2>&1 ) || {
+      if _xcodebuild_env_failure "$WORK/ios_device_xcbuild.log"; then
+        ENV_REASON="xcodebuild could not sign/provision — Apple ID signed into Xcode, device UDID in the team profile, valid profile (see $WORK/ios_device_xcbuild.log)"
+        warn "${ENV_REASON}"
+        return 2
+      fi
+      warn "xcodebuild failed — tail of $WORK/ios_device_xcbuild.log:" >&2
+      tail -20 "$WORK/ios_device_xcbuild.log" >&2
+      return 1
+    }
+    app="$(_device_cached_app)"
+  fi
+  [ -d "$app" ] || { warn "no device .app (Debug-iphoneos) under $DEVICE_CACHE/dd"; return 1; }
+  info "APP: ${app#$DEVICE_CACHE/}"
+  BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist" 2>/dev/null)"
+  [ -n "$BUNDLE_ID" ] || { warn "no CFBundleIdentifier in $app"; return 1; }
+  info "bundle: $BUNDLE_ID"
+
+  # ── 3. Install. Failures here are signing/device state (the .app bundle
+  # itself cannot be broken by plugin code) → environment, not a regression.
+  info "installing on ${DEVICE_ID}…"
+  xcrun devicectl device install app --device "$DEVICE_ID" "$app" >"$WORK/ios_device_install.log" 2>&1 || {
+    ENV_REASON="devicectl install failed (signing/trust/device state) — see $WORK/ios_device_install.log"
+    warn "${ENV_REASON}"
+    return 2
+  }
+
+  # ── 4. Capture. The markers come from idevicesyslog, not the console: on iOS
+  # Godot writes print() to os_log, so `launch --console` carries only stderr
+  # (Swift traps). Start the capture *before* the launch or the early lines are
+  # lost.
+  local syslog="$WORK/ios_device_syslog.log"
+  info "starting idevicesyslog capture (-u $DEVICE_UDID)…"
+  # Started as the background job itself (no subshell wrapper) so $SYSLOG_PID is
+  # the tool's own PID and killing it cannot orphan a capture still holding the
+  # device's syslog relay — a stale connection silently drops messages.
+  "$IDEVICESYSLOG" -u "$DEVICE_UDID" > "$syslog" 2>&1 & SYSLOG_PID=$!
+  sleep 1
+
+  # DEVICECTL_CHILD_<VAR> is the device analogue of SIMCTL_CHILD_: devicectl
+  # reads it from the *calling* env and injects it into the app. shop.gd:10
+  # reads GOD_SMOKE_CATALOG at runtime, so without it the app loads the default
+  # pro_unlock catalog and marker #4 can never fire.
+  DEVICECTL_CHILD_GOD_SMOKE_CATALOG="res://iap_catalog.smoke.tres" \
+    xcrun devicectl device process launch --device "$DEVICE_ID" \
+      --terminate-existing --console "$BUNDLE_ID" \
+      > "$WORK/ios_device_console.log" 2>&1 & LAUNCH_PID=$!
+  info "launched $BUNDLE_ID (GOD_SMOKE_CATALOG via DEVICECTL_CHILD_); capturing ${CAPTURE_SECS}s (syslog + console)…"
+  # Poll for an early exit (crash) instead of sleeping out the window — mirrors
+  # run_macos / run_ios. `--console` keeps devicectl attached until the app
+  # exits, so the launcher's liveness tracks the app's.
+  local elapsed=0
+  while [ $elapsed -lt "$CAPTURE_SECS" ]; do
+    if ! kill -0 "$LAUNCH_PID" 2>/dev/null; then
+      wait "$LAUNCH_PID" 2>/dev/null
+      warn "app exited early after ${elapsed}s (see $WORK/ios_device_console.log)"
+      LAUNCH_PID=""
+      break
+    fi
+    sleep 1
+    elapsed=$((elapsed+1))
+  done
+  kill "$SYSLOG_PID" 2>/dev/null; wait "$SYSLOG_PID" 2>/dev/null; SYSLOG_PID=""
+  # Killing the launcher forwards SIGTERM to the app on the device, so the demo
+  # is not left running on the phone.
+  if [ -n "$LAUNCH_PID" ]; then kill "$LAUNCH_PID" 2>/dev/null; wait "$LAUNCH_PID" 2>/dev/null; LAUNCH_PID=""; fi
+  # syslog first (the markers), then the console (traps / signal notices).
+  cat "$syslog" "$WORK/ios_device_console.log" 2>/dev/null > "$LOG"
+  return 0
+}
+
+# True when the capture shows an environment shortfall rather than a plugin
+# failure, and sets ENV_REASON accordingly. The two are indistinguishable from
+# the markers alone, which is exactly how the P1-4 detour happened: a device
+# with no sandbox account returns `products loaded: []` and looks identical to a
+# plugin that drops every product (FOV-622 review M3).
+_device_env_shortfall() {  # $1 = capture log, $2 = devicectl console log
+  local log="$1" console="$2"
+  # A trap is ours, not the environment's. SIGTERM (15) is excluded: that is our
+  # own stop at the end of the capture window, not a crash. Only the app-scoped
+  # console can tell us — the idevicesyslog capture is whole-device and carries
+  # unrelated processes' assertion chatter.
+  grep -qE 'App terminated due to signal (4|5|6|9|10|11)|SIGTRAP|EXC_BREAKPOINT|Fatal error|Assertion failed' "$console" 2>/dev/null && return 1
+  # Nothing at all from the plugin: the GUI app never booted. A locked/screen-off
+  # device still reports a successful launch from devicectl.
+  if ! grep -q '\[godot-purchase:' "$log"; then
+    ENV_REASON="the app produced no plugin output — device locked/screen off (devicectl still reports a launch) or the engine never booted"
+    return 0
+  fi
+  # StoreKit returned no products. The adapter prints a diagnostic when it drops
+  # a product it *did* receive, so an explicit drop stays a plugin failure while
+  # an empty store answer is environment (sandbox account / product / storefront).
+  if grep -qE '\[godot-purchase:adapter\] products loaded: \[\]' "$log" \
+     && ! grep -qE 'load failed: product with empty product_id' "$log"; then
+    if grep -qE 'No account for (TransactionQuery|SubscriptionStatusQuery)' "$log"; then
+      ENV_REASON="no sandbox account on the device (storekitd: 'No account for TransactionQuery') — StoreKit answers 0 products, so #4 cannot be asserted"
+    else
+      ENV_REASON="StoreKit answered 0 products (sandbox account / product availability / storefront) — not a plugin failure; see $LOG"
+    fi
+    return 0
+  fi
+  return 1
+}
+
+# ─── iOS device combo (P1-5, FOV-623) ────────────────────────────────────────
+run_ios_device_combo() {
+  section "ios-device — export → xcodebuild → devicectl install/launch + verify"
+  info "demo:    $DEMO_DIR"
+  info "plugin:  ${PLUGIN_DIR:-<missing>}"
+  info "device:  ${IOS_DEVICE:-<first connected>}"
+  info "cache:   $DEVICE_CACHE"
+  info "work:    $WORK"
+  info "validity: $APPLE_VALIDITY"
+  if [ -n "$IOS_TEAM_ID" ]; then info "team id:  <set, ${#IOS_TEAM_ID} chars>"; else info "team id:  <GODOT_IOS_APP_STORE_TEAM_ID not set>"; fi
+
+  ensure_ios_device; local ec=$?
+  case $ec in
+    0) ;;
+    1) add_result ios-device SKIP "no paired+connected device"; return;;
+    2) add_result ios-device "ENV/BLOCKED" "$ENV_REASON"; return;;
+    *) add_result ios-device FAIL "device .a build (plugin compile — see $WORK/ios_device_build.log)"; return;;
+  esac
+
+  # $? 2 = environment (signing/install), 1 = our build/launch.
+  run_ios_device; local rc=$?
+  case $rc in
+    0) ;;
+    2) add_result ios-device "ENV/BLOCKED" "$ENV_REASON"; return;;
+    *) add_result ios-device FAIL "build/launch (see $WORK/ios_device*.log)"; return;;
+  esac
+
+  assert_markers "$LOG" "$GOODIDS"; local arc=$?
+  case $arc in
+    0) add_result ios-device PASS;;
+    2) add_result ios-device "PASS (soft)";;
+    *) if _device_env_shortfall "$LOG" "$WORK/ios_device_console.log"; then
+         add_result ios-device "ENV/BLOCKED" "$ENV_REASON"
+       else
+         add_result ios-device FAIL "assert (see $LOG)"
+       fi;;
+  esac
+}
+
 # ─── main ────────────────────────────────────────────────────────────────────
 main() {
   case "$TARGET_SEL" in
-    macos) run_macos_combo;;
-    ios)   run_ios_combo;;
+    macos)      run_macos_combo;;
+    ios)        run_ios_combo;;
+    ios-device) run_ios_device_combo;;
   esac
 
   # nothing ran? (guard so a future regression can't exit 0 with an empty table).
@@ -671,13 +1026,35 @@ main() {
     color="$COLOR_GRN"
     [ "$st" = "FAIL" ] && color="$COLOR_RED"
     [ "$st" = "PASS (soft)" ] && color="$COLOR_YLW"
+    [ "$st" = "SKIP" ] && color="$COLOR_DIM"
+    [ "$st" = "ENV/BLOCKED" ] && color="$COLOR_YLW"
     printf "%-10s ${color}%-14s${COLOR_RST} %s\n" "$lbl" "$st" "$det"
   done
   echo
-  printf "%d passed (%d with soft validity notes), %d failed\n" "$PASS" "$SOFT" "$FAIL"
+  printf "%d passed (%d with soft validity notes), %d skipped, %d env-blocked, %d failed\n" \
+    "$PASS" "$SOFT" "$SKIP" "$BLOCKED" "$FAIL"
 
   [ $KEEP -eq 1 ] && info "kept running (--keep-running); logs in $WORK"
-  [ $FAIL -eq 0 ] || { info "logs retained for this run at $WORK (re-run without --keep-running to auto-clean)"; exit 1; }
+  # A non-green run keeps its capture: the log *is* the diagnostic (which
+  # marker is missing, what the device's StoreKit answered), and the EXIT trap
+  # deletes $WORK unless KEEP is set. Processes are already reaped by the
+  # target runners, so this only affects the temp dir.
+  if [ $FAIL -gt 0 ]; then
+    KEEP=1
+    info "logs retained for this run at $WORK (re-run without --keep-running to auto-clean)"
+    exit 1
+  fi
+  # ENV/BLOCKED is a distinct exit code, not 0: the hard assertions were never
+  # exercised, so a green "all clear" would be false confidence.
+  if [ $BLOCKED -gt 0 ]; then
+    warn "environment blocked — see the row(s) above; nothing about the plugin is implied by this result"
+    if [ -n "$LOG" ]; then KEEP=1; info "logs retained for this run at $WORK"; fi
+    exit 3
+  fi
+  if [ $SKIP -gt 0 ]; then
+    info "no failures; $SKIP target(s) skipped (nothing to run on this host)"
+    exit 0
+  fi
   info "all green"
 }
 

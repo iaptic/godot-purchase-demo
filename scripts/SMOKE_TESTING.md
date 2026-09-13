@@ -16,14 +16,25 @@ It is the Godot counterpart of
 
 ```sh
 # from godot-purchase-demo/, with the dylib built and a display available:
-scripts/smoke-test.sh                  # macOS (the only P0 target)
+scripts/smoke-test.sh                  # macOS
 scripts/smoke-test.sh --target macos   # explicit
 scripts/smoke-test.sh --no-build       # reuse the already-built dylib
 scripts/smoke-test.sh --timeout 45     # seconds to capture after launch
 scripts/smoke-test.sh --help
+
+# iOS physical device (P1-5): the only route that reaches hard #4 today
+GODOT_IOS_APP_STORE_TEAM_ID=XXXXXXXXXX scripts/smoke-test.sh --target ios-device
+GODOT_IOS_APP_STORE_TEAM_ID=XXXXXXXXXX scripts/smoke-test.sh --target ios-device --no-build
 ```
 
-Exit code is `0` only if every selected target passed the **hard** assertions.
+Exit codes — `0` only if every selected target passed the **hard** assertions:
+
+| Code | Meaning |
+|---|---|
+| `0` | all green (a `SKIP`ped target does not fail the run) |
+| `1` | an assertion / build / launch failed — a regression candidate |
+| `2` | usage error or a host precondition the target needs |
+| `3` | `ENV/BLOCKED` — the environment (no sandbox account, no products, signing) could not be exercised. **Not** a plugin failure, and deliberately not `0` either: nothing about the plugin is implied by the result. |
 
 ## What it does
 
@@ -66,6 +77,11 @@ For `--target ios` the script:
    captures both the unified log (`log stream`) and app stdout for `--timeout`
    seconds, then combines them for assertion.
 7. **Assert** — same four marker groups as macOS.
+
+For `--target ios-device` the script runs the physical-device flow (export →
+device `xcodebuild` → `devicectl install/launch` → `idevicesyslog` capture) —
+see [iOS physical-device leg](#ios-physical-device-leg-p1-5-fov-623) below. It
+is the only target that reaches hard #4 today.
 
 ## What "pass" means
 
@@ -121,22 +137,27 @@ The hard-#4 ids are `demo_weekly_basic` and `one_token`.
 
 | Flag | Default | Notes |
 |---|---|---|
-| `--target` | `macos` | `macos` only in P0. `ios` (P1, Godot ≥ 4.7 dev3/RC) and `android` (P2, `GooglePlayAdapter` + native-build path) error as not-implemented. Named `--target` (not `--platform`) to avoid colliding with Godot's own `--platform` export flag. |
-| `--no-build` | off | Reuse the already-built dylib; don't `swift build` if it is missing. |
+| `--target` | `macos` | `macos` (P0), `ios` (P1-3, simulator — upstream-blocked on GH-118161), `ios-device` (P1-5, physical device), `android` (P2, `GooglePlayAdapter` + native-build path — errors as not-implemented). Named `--target` (not `--platform`) to avoid colliding with Godot's own `--platform` export flag. |
+| `--no-build` | off | Reuse already-built artifacts: the dylib (`macos`), the sim/device plugin `.a` (`ios`/`ios-device`), and — for `ios-device` — the `.app` from the previous run (no export, no `xcodebuild`). |
 | `--keep-running` | off | Leave godot running after the capture window (don't kill it), and keep the capture log + temp dir for inspection. Per spec §8 — for poking the live app while iterating. |
 | `--timeout` | `30` | Seconds to capture after launch before stopping godot. |
+
+A non-green run always keeps its capture under the printed temp-dir path — the
+log is the diagnostic (which marker is missing, what StoreKit answered).
 
 ## Environment
 
 | Variable | Default | Notes |
 |---|---|---|
-| `GOD_SMOKE_APPLE_VALIDITY` | `hard` | `soft` demotes #4 (known-good product `valid`) to a non-failing note. Use it when iterating offline or on CI, where the StoreKit sandbox fetch (`Product.products(for:)`) can intermittently return empty. |
+| `GOD_SMOKE_APPLE_VALIDITY` | `hard` | `soft` demotes #4 (known-good product `valid`) to a non-failing note. Use it when iterating offline or on CI, where the StoreKit sandbox fetch (`Product.products(for:)`) can intermittently return empty. The macOS leg can only ever be `PASS (soft)`: a `godot --path` run queries the editor binary's bundle id, never `cc.fovea.subsdemo`. |
 | `GODOT` | `godot` | Path to the Godot binary. |
 | `SWIFT` | `swift` | Path to the Swift binary (only used to build the dylib if missing). |
 | `PLUGIN_DIR` | auto | Sibling plugin repo (used only to build the dylib if missing). Auto-probes both `../godot-plugin-purchase` (local) and `../godot-plugin-purchases` (the GitHub clone name); override if your checkout lives elsewhere. |
-| `GODOT_IOS_APP_STORE_TEAM_ID` | _unset_ | 10-char Apple Team ID for the iOS export. **Required** for `--target ios`. `export_presets.cfg` ships a non-secret placeholder (`XXXXXXXXXX`); the harness rewrites it into a temp copy before `godot --export-release iOS`. The Team ID is a one-time per-machine secret — **never commit it**. |
-| `IOS_SIM_NAME` | `iPhone 17` | iOS simulator device type to boot. Matches CDV's `IOS_SIM_NAME` (FOV-468) so the Godot leg reuses the same sim the Cordova leg boots. Override if a different device type is installed. |
-| `IDEVICESYSLOG` | `idevicesyslog` | Path to the `idevicesyslog` binary (brew `libimobiledevice`). Will be the marker-capture channel for the planned `--target ios-device` leg: Godot routes `print()` to os_log on iOS, so `devicectl … launch --console` shows only stderr and cannot carry the `[godot-purchase:*]` markers. A stale `idevicesyslog` connection silently drops messages — restart it when a capture comes back empty. See `../lessons/ios-device-smoke-runs.md`. |
+| `GODOT_IOS_APP_STORE_TEAM_ID` | _unset_ | 10-char Apple Team ID for the iOS export. **Required** for `--target ios` and `--target ios-device`. `export_presets.cfg` ships a non-secret placeholder (`XXXXXXXXXX`); the harness rewrites it into a temp copy before `godot --export-release iOS`. The Team ID is a one-time per-machine secret — **never commit it**. |
+| `IOS_SIM_NAME` | `iPhone 17` | iOS simulator device type to boot (`--target ios`). Matches CDV's `IOS_SIM_NAME` (FOV-468) so the Godot leg reuses the same sim the Cordova leg boots. Override if a different device type is installed. |
+| `IOS_DEVICE` | _first connected_ | Device for `--target ios-device`, as a `devicectl` name, identifier or UDID. Set it when more than one device is plugged in; an unknown value reports `SKIP`. |
+| `GOD_SMOKE_DEVICE_CACHE` | `<demo>/.smoke-ios-device` | `--target ios-device` build cache (exported `.xcodeproj` + `xcodebuild` products). Outside the temp dir on purpose so `--no-build` can reuse them. Gitignored. |
+| `IDEVICESYSLOG` | `idevicesyslog` | Path to the `idevicesyslog` binary (brew `libimobiledevice`) — the marker channel for `--target ios-device`: Godot routes `print()` to os_log on iOS, so `devicectl … launch --console` shows only stderr and cannot carry the `[godot-purchase:*]` markers. A stale `idevicesyslog` connection silently drops messages — restart it when a capture comes back empty. See `../lessons/ios-device-smoke-runs.md`. |
 
 `GOD_SMOKE_CATALOG` is set **by the script** (don't pass it yourself) to point
 `shop.gd` at `iap_catalog.smoke.tres`.
@@ -251,15 +272,105 @@ not attempt an automated install because the build number is non-deterministic.
 > Rosetta 2 *does* support x86_64 iOS sim apps as an opt-in "Rosetta
 > Simulator" destination — not the default, which is the practical friction.
 
+## iOS physical-device leg (P1-5, FOV-623)
+
+`--target ios-device` is the route that reaches **hard #4**, and the one a
+release check should use. It is the path the P1-4 spike verified end to end
+(FOV-622), scripted:
+
+1. **Precheck** (`ensure_ios_device`) — `xcrun devicectl` with a paired,
+   connected device (Developer Mode on), `GODOT_IOS_APP_STORE_TEAM_ID`,
+   `idevicesyslog`, the Godot iOS export template, and the **device** plugin
+   `.a` (`addons/godot-purchase/bin/libgodot-purchase.a`, gitignored; built for
+   `-destination 'generic/platform=iOS'` when missing *or older than the plugin
+   source* — the `.a` is the plugin under test, so a stale one would validate
+   code that is no longer in the tree). The simulator's `.a` is not used here.
+2. **Export** — same Team-ID swap as the sim leg, into
+   `.smoke-ios-device/ios_export.xcodeproj`.
+3. **Build** — `xcodebuild -configuration Debug -destination
+   'generic/platform=iOS' -derivedDataPath .smoke-ios-device/dd
+   -allowProvisioningUpdates`. Debug is pinned (it is what the spike verified);
+   the SIGTRAP/regression signal is configuration-independent, since `assert`
+   survives `-O` and nothing sets `-Ounchecked`. `-allowProvisioningUpdates` is
+   what puts a newly-plugged device's UDID into the team provisioning profile
+   (one-time per device).
+4. **Install + launch** — `xcrun devicectl device install app`, then
+   `DEVICECTL_CHILD_GOD_SMOKE_CATALOG=res://iap_catalog.smoke.tres xcrun
+   devicectl device process launch --device <id> --terminate-existing --console
+   cc.fovea.subsdemo`. `DEVICECTL_CHILD_<VAR>` is the device analogue of
+   `SIMCTL_CHILD_`: devicectl reads it from the calling environment and injects
+   it into the app.
+5. **Capture** — `idevicesyslog -u <udid>` (started *before* the launch) is the
+   marker channel; the `--console` output carries only stderr (Swift traps,
+   `App terminated due to signal N`). Both are concatenated for `assert_markers`.
+6. **Assert** — the same four hard groups, hard #4 on `demo_weekly_basic` /
+   `one_token`.
+
+```sh
+$ GODOT_IOS_APP_STORE_TEAM_ID=XXXXXXXXXX scripts/smoke-test.sh --target ios-device
+
+──── ios-device — export → xcodebuild → devicectl install/launch + verify ────
+› device:  <first connected>
+› device: Fovea iPhone 13 (00008110-0015594C22C2401E)
+› exporting iOS Xcode project → …/.smoke-ios-device/ios_export.xcodeproj
+› xcodebuild → .app (device arm64)…
+› APP: dd/Build/Products/Debug-iphoneos/ios_export.app
+› bundle: cc.fovea.subsdemo
+› installing on FEBA07B6-0BB6-5521-9D14-284375355733…
+› starting idevicesyslog capture (-u 00008110-0015594C22C2401E)…
+› launched cc.fovea.subsdemo (GOD_SMOKE_CATALOG via DEVICECTL_CHILD_); capturing 30s (syslog + console)…
+  ✓ app launched + plugin ran (autoload ready)
+  ✓ plugin initialized
+  ✓ product-load round-trip completed
+  ✓ APPLE_APPSTORE adapter ready (success-path)
+  • product 'demo_weekly_basic' resolved (valid)
+  • product 'one_token' resolved (valid)
+ios-device PASS
+```
+
+### Device preconditions (they bite silently)
+
+- **Sandbox Apple ID signed in** (Settings → App Store → Sandbox Account). Without
+  it `Product.products(for:)` returns an empty array and every id comes back
+  `invalid`, which is the `ENV/BLOCKED` case below.
+- **Screen awake/unlocked** — a locked device still reports a successful launch
+  but the engine never boots, so no markers appear.
+- **Developer Mode** on, device paired, and the store region matching the
+  products' availability (the FOV-478 products are live in the FR and US
+  storefronts).
+
+### Environment drift vs. regression
+
+A device run red for environmental reasons must not read as a plugin
+regression, so the leg reports the state it is actually in (FOV-622 review M3):
+
+| Result | When | Exit |
+|---|---|---|
+| `SKIP` | no paired+connected device matches `IOS_DEVICE` | `0` |
+| `ENV/BLOCKED` | Team ID / export template / `idevicesyslog` missing, `--no-build` with no cached `.app`, xcodebuild signing/provisioning failure, `devicectl` install failure, the app produced no plugin output at all, or StoreKit answered **zero products** (no sandbox account / product state / storefront) | `3` |
+| `FAIL` | a marker is missing while the app did boot, or the console shows a trap/signal, or the plugin `.a`/`xcodebuild` failed for a non-signing reason | `1` |
+
+The zero-products case is the one that cost the P1-4 spike a detour: a device
+whose StoreKit returns nothing looks *identical* to a plugin that drops every
+product. The tiebreaker is the adapter's own diagnostic — it prints `load failed:
+product with empty product_id` when it drops a product it **did** receive — so an
+explicit drop stays `FAIL` while an empty store answer is `ENV/BLOCKED`.
+
+**Local/agent gate only.** `ios-device` is deliberately **not** in
+`.github/workflows/smoke.yml`: GitHub-hosted macOS runners have no device. The
+macOS soft leg remains the CI gate; the device leg is what a human or agent runs
+before a release.
+
 ## Roadmap
 
 - **P1 — iOS**: ~~build the iOS static `.a`, add `ios.*` to the `.gdextension`~~
   (P1-0, FOV-561, done), ~~export preset + sim precheck~~ (P1-2, FOV-563,
   done), ~~extend the harness: export → xcodebuild → simctl → assert~~ (P1-3,
-  FOV-562, done). **Remaining blocker:** Godot 4.7.stable's iOS template ships
-  x86_64-only simulator code (GH-118161), so the full flow can't produce a
-  runnable app on Apple Silicon until Godot ships an arm64 sim template (or the
-  Rosetta Simulator destination is selected — see note above).
+  FOV-562, done, upstream-blocked), ~~verify the physical-device path~~ (P1-4,
+  FOV-622, done), ~~extend the harness for `--target ios-device`~~ (P1-5,
+  FOV-623, done — this section). **Remaining caveat:** hard #4 is reachable and
+  green on a physical device, but the simulator leg stays blocked on
+  Godot 4.7.stable's x86_64-only sim template (GH-118161).
 - **P2 — Android** (gated on `GooglePlayAdapter` + a resolved native-build
   path): `godot --export-release Android → apk → adb install/launch →
   adb logcat -s Godot:*`, `assert_markers` for `--target android`.
