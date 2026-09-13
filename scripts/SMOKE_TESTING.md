@@ -136,6 +136,7 @@ The hard-#4 ids are `demo_weekly_basic` and `one_token`.
 | `PLUGIN_DIR` | auto | Sibling plugin repo (used only to build the dylib if missing). Auto-probes both `../godot-plugin-purchase` (local) and `../godot-plugin-purchases` (the GitHub clone name); override if your checkout lives elsewhere. |
 | `GODOT_IOS_APP_STORE_TEAM_ID` | _unset_ | 10-char Apple Team ID for the iOS export. **Required** for `--target ios`. `export_presets.cfg` ships a non-secret placeholder (`XXXXXXXXXX`); the harness rewrites it into a temp copy before `godot --export-release iOS`. The Team ID is a one-time per-machine secret — **never commit it**. |
 | `IOS_SIM_NAME` | `iPhone 17` | iOS simulator device type to boot. Matches CDV's `IOS_SIM_NAME` (FOV-468) so the Godot leg reuses the same sim the Cordova leg boots. Override if a different device type is installed. |
+| `IDEVICESYSLOG` | `idevicesyslog` | Path to the `idevicesyslog` binary (brew `libimobiledevice`). Will be the marker-capture channel for the planned `--target ios-device` leg: Godot routes `print()` to os_log on iOS, so `devicectl … launch --console` shows only stderr and cannot carry the `[godot-purchase:*]` markers. A stale `idevicesyslog` connection silently drops messages — restart it when a capture comes back empty. See `../lessons/ios-device-smoke-runs.md`. |
 
 `GOD_SMOKE_CATALOG` is set **by the script** (don't pass it yourself) to point
 `shop.gd` at `iap_catalog.smoke.tres`.
