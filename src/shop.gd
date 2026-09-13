@@ -1,10 +1,16 @@
 # res://src/shop.gd — canonical 15-line quickstart from phase-3.md §4.
-# The buy handler keeps the quickstart's pro_unlock path first; the fallback and
-# the ordering print exist so the smoke/manual device runs can drive a purchase
-# (see the FOV-622 review F8 note there).
+# _ready() carries the smoke-harness wiring; _on_buy_pressed() keeps the
+# quickstart path first and adds a harness-only fallback, active solely when the
+# harness injects GOD_SMOKE_CATALOG, so the snippet users copy stays canonical.
+#
+# Note: `get_product` is always called with an explicit platform. The autoload is
+# statically typed, so GDScript binds the call to the native `@Callable`
+# (2 parameters) and the shim's `platform: int = -1` default never applies — a
+# 1-argument call errors with "Arguments accessed at index 1" and returns null.
 extends Node
 
 var _catalog: IapCatalog
+var _smoke := false
 
 func _ready():
 	IapStore.approved.connect(_on_approved)
@@ -13,30 +19,43 @@ func _ready():
 	# known-good sandbox catalog (iap_catalog.smoke.tres); the quickstart default
 	# is pro_unlock (iap_catalog.tres).
 	var smoke := OS.get_environment("GOD_SMOKE_CATALOG")
-	_catalog = load(smoke) if smoke != "" else preload("res://iap_catalog.tres")
+	_smoke = smoke != ""
+	_catalog = load(smoke) if _smoke else preload("res://iap_catalog.tres")
 	IapStore.register(_catalog)
 	IapStore.initialize([])  # default_platform() picks APPLE_APPSTORE on macOS/iOS
 
 func _on_buy_pressed():
-	var product = IapStore.get_product("pro_unlock")
-	# Harness affordance: the smoke catalog registers demo_weekly_basic /
-	# monthly_with_intro / one_token, so pro_unlock is not loaded there and the
-	# button would be a silent no-op — leaving a manual purchase test with
-	# nothing to tap (FOV-622 review F8). Fall back to the first registered
-	# product the store actually loaded.
-	if product == null:
-		for entry in _catalog.entries:
-			var candidate = IapStore.get_product(entry.id)
-			if candidate != null and candidate.get_offer("") != null:
-				product = candidate
-				break
+	var product = IapStore.get_product("pro_unlock", IapStore.Platform.UNKNOWN)
+	if product == null and _smoke:
+		# Harness-only fallback (FOV-622 review F8/F11/F12): the smoke catalog has
+		# no pro_unlock, so without this the button is a silent no-op and the manual
+		# transaction check has nothing to tap. Prefer a loaded CONSUMABLE
+		# (one_token) — it leaves no entitlement on the shared sandbox account,
+		# whereas the first catalogue entry is demo_weekly_basic, a subscription
+		# that auto-renews and would change every later capture on that device.
+		product = _first_loaded_product(true)
+		if product == null:
+			product = _first_loaded_product()
 	if product == null:
 		push_error("[shop] buy pressed but no registered product is loaded yet")
 		return
 	var offer = product.get_offer("")
 	if offer:
-		print("[shop] ordering product=%s offer=%s" % [product.product_id, offer.offer_id])
+		var offer_id: String = offer.offer_id
+		if offer_id == "":
+			offer_id = "<base>"
+		print("[shop] ordering product=%s offer=%s" % [product.product_id, offer_id])
 		IapStore.order(offer)
+
+func _first_loaded_product(only_consumable := false) -> IapProduct:
+	for entry in _catalog.entries:
+		var candidate = IapStore.get_product(entry.id, IapStore.Platform.UNKNOWN)
+		if candidate == null or candidate.get_offer("") == null:
+			continue
+		if only_consumable and candidate.type != IapStore.ProductType.CONSUMABLE:
+			continue
+		return candidate
+	return null
 
 func _on_approved(tx: IapTransaction) -> void:
 	if tx.has_product("pro_unlock"):

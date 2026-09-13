@@ -151,10 +151,18 @@ SIM_BOOTED=0
 PRESETS_SWAPPED=0
 HEADLESS=0
 APPLE_VALIDITY="${GOD_SMOKE_APPLE_VALIDITY:-hard}"
-# On any exit (incl. SIGINT), stop lingering godot / iOS sim subprocesses,
-# restore a swapped export_presets.cfg, and drop the temp dir — unless
-# --keep-running was given.
+# On any exit (incl. SIGINT), restore a swapped export_presets.cfg, stop
+# lingering godot / iOS sim subprocesses, and drop the temp dir. --keep-running
+# skips only the teardown: the presets restore must always run, or an
+# interruption inside the swap window leaves the real Team ID in the working
+# tree (FOV-622 review F13).
 cleanup() {
+  # M1: restore the original export_presets.cfg if a leg swapped it in.
+  # $WORK is still alive at trap time, so the backup is readable even when
+  # --keep-running keeps it around.
+  if [ $PRESETS_SWAPPED -eq 1 ] && [ -f "$WORK/export_presets.orig.cfg" ]; then
+    cp "$WORK/export_presets.orig.cfg" "$DEMO_DIR/export_presets.cfg" 2>/dev/null
+  fi
   [ $KEEP -eq 1 ] && return
   [ -n "$GODOT_PID" ]    && kill "$GODOT_PID" 2>/dev/null
   [ -n "$IOS_LOGPID" ]   && kill "$IOS_LOGPID" 2>/dev/null
@@ -166,11 +174,6 @@ cleanup() {
   [ -n "$LAUNCH_PID" ]   && kill "$LAUNCH_PID" 2>/dev/null
   if [ $SIM_BOOTED -eq 1 ] && [ -n "$SIM_UDID" ]; then
     xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1
-  fi
-  # M1: restore the original export_presets.cfg if run_ios swapped it in.
-  # $WORK is still alive at trap time (rm below), so the backup is readable.
-  if [ $PRESETS_SWAPPED -eq 1 ] && [ -f "$WORK/export_presets.orig.cfg" ]; then
-    cp "$WORK/export_presets.orig.cfg" "$DEMO_DIR/export_presets.cfg" 2>/dev/null
   fi
   rm -rf "$WORK" 2>/dev/null || true
 }

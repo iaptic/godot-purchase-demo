@@ -171,7 +171,7 @@ The hard-#4 ids are `demo_weekly_basic` and `one_token`.
 |---|---|---|
 | `--target` | `macos` | `macos` (P0), `ios` (P1-3, simulator — upstream-blocked on GH-118161), `ios-device` (P1-5, physical device), `android` (P2, `GooglePlayAdapter` + native-build path — errors as not-implemented). Named `--target` (not `--platform`) to avoid colliding with Godot's own `--platform` export flag. |
 | `--no-build` | off | Reuse already-built artifacts: the dylib (`macos`), the sim/device plugin `.a` (`ios`/`ios-device`), and — for `ios-device` — the `.app` from the previous run (no export, no `xcodebuild`). |
-| `--keep-running` | off | Leave the app running after the capture window (don't kill it), and keep the capture log + temp dir for inspection. Per spec §8 — for poking the live app while iterating. On `ios-device` the syslog capture still stops at the window; only the app is left alive. |
+| `--keep-running` | off | Leave the app running after the capture window (don't kill it), and keep the capture log + temp dir for inspection. Per spec §8 — for poking the live app while iterating. On `ios-device` the syslog capture still stops at the window; only the app is left alive, together with the attached `devicectl … --console` launcher process — so this flag is for human-interactive use only (the next run's `--terminate-existing` clears the app). |
 | `--timeout` | `30` | Seconds to capture after launch before stopping godot. |
 
 A non-green run always keeps its capture under the printed temp-dir path — the
