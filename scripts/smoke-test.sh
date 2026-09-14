@@ -155,7 +155,11 @@ APPLE_VALIDITY="${GOD_SMOKE_APPLE_VALIDITY:-hard}"
 # lingering godot / iOS sim subprocesses, and drop the temp dir. --keep-running
 # skips only the teardown: the presets restore must always run, or an
 # interruption inside the swap window leaves the real Team ID in the working
-# tree (FOV-622 review F13).
+# tree (FOV-622 review F13). KEEP=1 is also set by main() when a run ends red
+# or env-blocked — but there it is a log-retention request, not a teardown
+# request: processes the run booted (godot, sim, device launcher) are still
+# reaped, only $WORK survives (FOV-556 review item 2).
+RETAIN_LOGS=0
 cleanup() {
   # M1: restore the original export_presets.cfg if a leg swapped it in.
   # $WORK is still alive at trap time, so the backup is readable even when
@@ -163,7 +167,14 @@ cleanup() {
   if [ $PRESETS_SWAPPED -eq 1 ] && [ -f "$WORK/export_presets.orig.cfg" ]; then
     cp "$WORK/export_presets.orig.cfg" "$DEMO_DIR/export_presets.cfg" 2>/dev/null
   fi
-  [ $KEEP -eq 1 ] && return
+  if [ $KEEP -eq 1 ]; then
+    if [ $RETAIN_LOGS -eq 0 ]; then
+      # --keep-running: full teardown skip, only the presets restore ran above.
+      return
+    fi
+    # Log retention (main's red/env-blocked path): reap the processes we
+    # booted and shut the sim down, but keep $WORK so the capture survives.
+  fi
   [ -n "$GODOT_PID" ]    && kill "$GODOT_PID" 2>/dev/null
   [ -n "$IOS_LOGPID" ]   && kill "$IOS_LOGPID" 2>/dev/null
   [ -n "$IOS_LAUNCHPID" ] && kill "$IOS_LAUNCHPID" 2>/dev/null
@@ -174,6 +185,10 @@ cleanup() {
   [ -n "$LAUNCH_PID" ]   && kill "$LAUNCH_PID" 2>/dev/null
   if [ $SIM_BOOTED -eq 1 ] && [ -n "$SIM_UDID" ]; then
     xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1
+  fi
+  if [ $RETAIN_LOGS -eq 1 ]; then
+    info "logs retained for this run at $WORK"
+    return
   fi
   rm -rf "$WORK" 2>/dev/null || true
 }
@@ -342,6 +357,11 @@ ensure_ios_device() {
   command -v "$IDEVICESYSLOG" >/dev/null 2>&1 || {
     ENV_REASON="idevicesyslog not found — Godot's print() reaches os_log on iOS, so it is the only marker channel (brew install libimobiledevice, or set IDEVICESYSLOG=)"
     warn "${ENV_REASON}"; return 2; }
+  # The device-list parser is python3 (below and in run_ios_device). If it is
+  # missing, the parse produces nothing and the leg would report SKIP/exit 0 —
+  # indistinguishable from "no device attached". Fail loudly instead
+  # (FOV-556 review item 4).
+  command -v python3 >/dev/null 2>&1 || { ENV_REASON="python3 not found (needed to parse `devicectl list devices --json`)"; warn "${ENV_REASON}"; return 2; }
 
   # Paired + connected device. A paired-but-unplugged device cannot be installed
   # to, and this target is local/agent-only, so its absence is a SKIP.
@@ -394,10 +414,21 @@ if matches:
   _ensure_team_id "--target ios-device" || { ENV_REASON="GODOT_IOS_APP_STORE_TEAM_ID missing or not 10 chars"; return 2; }
   _ios_template_zip >/dev/null || { ENV_REASON="no Godot iOS export template installed"; return 2; }
 
-  # --no-build reuses the .app a previous run left in the cache.
-  if [ $NO_BUILD -eq 1 ] && [ -z "$(_device_cached_app)" ]; then
-    ENV_REASON="--no-build: no cached device .app under $DEVICE_CACHE (run once without --no-build: export + xcodebuild produce it)"
-    warn "${ENV_REASON}"; return 2
+  # --no-build reuses the .app a previous run left in the cache — but only a
+  # fresh one: the cached .app embeds the plugin .a that was current when it
+  # was built, so a stale .app would smoke-test plugin code that is no longer
+  # in the tree. Same freshness contract as the .a below (FOV-556 review
+  # item 5).
+  if [ $NO_BUILD -eq 1 ]; then
+    local cached_app; cached_app="$(_device_cached_app)"
+    if [ -z "$cached_app" ]; then
+      ENV_REASON="--no-build: no cached device .app under $DEVICE_CACHE (run once without --no-build: export + xcodebuild produce it)"
+      warn "${ENV_REASON}"; return 2
+    fi
+    if [ -n "$(find "$PLUGIN_DIR/Sources" "$PLUGIN_DIR/Vendor" "$PLUGIN_DIR/Package.swift" -newer "$cached_app" -print -quit 2>/dev/null)" ]; then
+      ENV_REASON="--no-build: cached device .app ($cached_app) is older than the plugin source — run once without --no-build to rebuild it"
+      warn "${ENV_REASON}"; return 2
+    fi
   fi
 
   # Plugin device .a — the .gdextension's ios.arm64 entry; `godot
@@ -736,6 +767,7 @@ run_ios() {
   fi
 
   # ── 4. xcodebuild: .xcodeproj → .app for the sim.
+  local dd="$WORK/ios_sim_build"
   local scheme; scheme="$(basename "$xcodeproj" .xcodeproj)"
   info "xcodebuild → .app (arch=$build_arch)…"
   ( xcodebuild -project "$xcodeproj" -scheme "$scheme" \
@@ -980,16 +1012,29 @@ _device_env_shortfall() {  # $1 = capture log, $2 = devicectl console log
   if grep -qE "$REFLECTION_REGRESSION_RE" "$log"; then
     return 1
   fi
-  # Nothing at all from the plugin: the GUI app never booted. A locked/screen-off
-  # device still reports a successful launch from devicectl.
+  # The adapter dropped a product it DID receive (AppleAdapter.swift prints
+  # `warning: product with empty product_id dropped (VendoredProp out of sync
+  # with ClassDB?)`): a plugin-side name drift, never an environment shortfall.
+  # Kept distinct from the reflection check so the classifier still catches the
+  # drop when the reflection check itself passes (FOV-556 review item 3).
+  if grep -q 'product with empty product_id dropped' "$log"; then
+    return 1
+  fi
+  # Nothing at all from the plugin, but the engine DID log: the extension
+  # failed to load (e.g. `Could not find base class _IapStore`) — a plugin
+  # failure, not environment drift. Only a capture with no engine output at
+  # all is the locked/screen-off / never-booted case.
   if ! grep -q '\[godot-purchase:' "$log"; then
+    if grep -qE 'ERROR: Could not find base class|ERROR: (.*gdextension|.*extension)' "$log"; then
+      return 1
+    fi
     ENV_REASON="the app produced no plugin output — device locked/screen off (devicectl still reports a launch) or the engine never booted"
     return 0
   fi
   # StoreKit returned no products: environment (sandbox account / product
-  # availability / storefront). A name drift that makes the adapter drop products
-  # is caught above by its own stable line, so this no longer depends on the
-  # wording of the drop diagnostic.
+  # availability / storefront). A name drift that makes the adapter drop a
+  # product it received is caught above by its own stable line, so this no
+  # longer depends on the wording of the drop diagnostic (FOV-556 review item 3).
   if grep -qE '\[godot-purchase:adapter\] products loaded: \[\]' "$log"; then
     if grep -qE 'No account for (TransactionQuery|SubscriptionStatusQuery)' "$log"; then
       ENV_REASON="no sandbox account on the device (storekitd: 'No account for TransactionQuery') — StoreKit answers 0 products, so #4 cannot be asserted"
@@ -1070,13 +1115,13 @@ main() {
   printf "%d passed (%d with soft validity notes), %d skipped, %d env-blocked, %d failed\n" \
     "$PASS" "$SOFT" "$SKIP" "$BLOCKED" "$FAIL"
 
-  [ $KEEP -eq 1 ] && info "kept running (--keep-running); logs in $WORK"
   # A non-green run keeps its capture: the log *is* the diagnostic (which
-  # marker is missing, what the device's StoreKit answered), and the EXIT trap
-  # deletes $WORK unless KEEP is set. Processes are already reaped by the
-  # target runners, so this only affects the temp dir.
+  # marker is missing, what the device's StoreKit answered). RETAIN_LOGS=1
+  # (not KEEP) — the capture survives the EXIT trap while the processes the
+  # run booted (godot, sim, device launcher) are still reaped (FOV-556
+  # review item 2: a red run must not leave a booted simulator running).
   if [ $FAIL -gt 0 ]; then
-    KEEP=1
+    RETAIN_LOGS=1
     info "logs retained for this run at $WORK (re-run without --keep-running to auto-clean)"
     exit 1
   fi
@@ -1084,7 +1129,7 @@ main() {
   # exercised, so a green "all clear" would be false confidence.
   if [ $BLOCKED -gt 0 ]; then
     warn "environment blocked — see the row(s) above; nothing about the plugin is implied by this result"
-    if [ -n "$LOG" ]; then KEEP=1; info "logs retained for this run at $WORK"; fi
+    if [ -n "$LOG" ]; then RETAIN_LOGS=1; info "logs retained for this run at $WORK"; fi
     exit 3
   fi
   if [ $SKIP -gt 0 ]; then

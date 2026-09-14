@@ -33,8 +33,8 @@ Exit codes — `0` only if every selected target passed the **hard** assertions:
 |---|---|
 | `0` | all green (a `SKIP`ped target does not fail the run) |
 | `1` | an assertion / build / launch failed — a regression candidate |
-| `2` | usage error or a host precondition the target needs |
-| `3` | `ENV/BLOCKED` — the environment (no sandbox account, no products, signing) could not be exercised. **Not** a plugin failure, and deliberately not `0` either: nothing about the plugin is implied by the result. |
+| `2` | usage error or a host precondition the target needs (precheck failures are reported as the target's result row — `ENV/BLOCKED`, exit `3` — not as process exit `2`; only CLI guards like an unknown `--target` exit `2`) |
+| `3` | `ENV/BLOCKED` — the environment (no sandbox account, no products, signing, no device precheck tooling) could not be exercised. **Not** a plugin failure, and deliberately not `0` either: nothing about the plugin is implied by the result. |
 
 ## What it does
 
@@ -343,13 +343,13 @@ $ GODOT_IOS_APP_STORE_TEAM_ID=XXXXXXXXXX scripts/smoke-test.sh --target ios-devi
 
 ──── ios-device — export → xcodebuild → devicectl install/launch + verify ────
 › device:  <first connected>
-› device: Fovea iPhone 13 (00008110-0015594C22C2401E)
+› device: Fovea iPhone 13 (<device-udid>)
 › exporting iOS Xcode project → …/.smoke-ios-device/ios_export.xcodeproj
 › xcodebuild → .app (device arm64)…
 › APP: dd/Build/Products/Debug-iphoneos/ios_export.app
 › bundle: cc.fovea.subsdemo
-› installing on FEBA07B6-0BB6-5521-9D14-284375355733…
-› starting idevicesyslog capture (-u 00008110-0015594C22C2401E)…
+› installing on <devicectl-identifier>…
+› starting idevicesyslog capture (-u <device-udid>)…
 › launched cc.fovea.subsdemo (GOD_SMOKE_CATALOG via DEVICECTL_CHILD_); capturing 30s (syslog + console)…
   ✓ app launched + plugin ran (autoload ready)
   ✓ plugin initialized
@@ -379,14 +379,18 @@ regression, so the leg reports the state it is actually in (FOV-622 review M3):
 | Result | When | Exit |
 |---|---|---|
 | `SKIP` | no paired+connected device matches `IOS_DEVICE` | `0` |
-| `ENV/BLOCKED` | Team ID / export template / `idevicesyslog` missing, `--no-build` with no cached `.app`, xcodebuild signing/provisioning failure, `devicectl` install failure, the app produced no plugin output at all, or StoreKit answered **zero products** (no sandbox account / product state / storefront) | `3` |
-| `FAIL` | a marker is missing while the app did boot, or the console shows a trap/signal, or the plugin `.a`/`xcodebuild` failed for a non-signing reason | `1` |
+| `ENV/BLOCKED` | Team ID / export template / `idevicesyslog` / `python3` missing, `--no-build` with no cached `.app`, xcodebuild signing/provisioning failure, `devicectl` install failure, the app produced no plugin output at all **and no engine error either** (locked/screen-off / never booted), or StoreKit answered **zero products** (no sandbox account / product state / storefront) | `3` |
+| `FAIL` | a marker is missing while the app did boot, or the console shows a trap/signal, or the plugin `.a`/`xcodebuild` failed for a non-signing reason, or a plugin regression line is present: `reflection check FAILED` / `property '<name>' missing on` / `did not convert to` / the adapter's `warning: product with empty product_id dropped`, or the engine logged an extension-load error (`ERROR: Could not find base class …`) with no plugin output | `1` |
 
 The zero-products case is the one that cost the P1-4 spike a detour: a device
 whose StoreKit returns nothing looks *identical* to a plugin that drops every
-product. The tiebreaker is the adapter's own diagnostic — it prints `load failed:
-product with empty product_id` when it drops a product it **did** receive — so an
-explicit drop stays `FAIL` while an empty store answer is `ENV/BLOCKED`.
+product. The tiebreaker is the adapter's own stable diagnostic — it prints
+`warning: product with empty product_id dropped (VendoredProp out of sync with
+ClassDB?)` when it drops a product it **did** receive (`AppleAdapter.swift`) —
+so an explicit drop is `FAIL` while an empty store answer is `ENV/BLOCKED`.
+The same is true when the plugin produces no output but the engine logged an
+extension-load error: the extension failing to load is a plugin failure, not
+environment drift.
 
 **Local/agent gate only.** `ios-device` is deliberately **not** in
 `.github/workflows/smoke.yml`: GitHub-hosted macOS runners have no device. The
