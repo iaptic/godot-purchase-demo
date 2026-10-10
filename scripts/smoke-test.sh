@@ -155,10 +155,12 @@ APPLE_VALIDITY="${GOD_SMOKE_APPLE_VALIDITY:-hard}"
 # lingering godot / iOS sim subprocesses, and drop the temp dir. --keep-running
 # skips only the teardown: the presets restore must always run, or an
 # interruption inside the swap window leaves the real Team ID in the working
-# tree (FOV-622 review F13). KEEP=1 is also set by main() when a run ends red
-# or env-blocked — but there it is a log-retention request, not a teardown
-# request: processes the run booted (godot, sim, device launcher) are still
-# reaped, only $WORK survives (FOV-556 review item 2).
+# tree (FOV-622 review F13). RETAIN_LOGS=1 is set by main() when a run ends
+# red or env-blocked without --keep-running: a log-retention request, not a
+# teardown skip — processes the run booted (godot, sim, device launcher) are
+# still reaped, only $WORK survives (FOV-556 review item 2). Under
+# --keep-running main() leaves RETAIN_LOGS=0, so a red run is kept alive for
+# inspection like a green one (FOV-1496).
 RETAIN_LOGS=0
 cleanup() {
   # M1: restore the original export_presets.cfg if a leg swapped it in.
@@ -168,12 +170,9 @@ cleanup() {
     cp "$WORK/export_presets.orig.cfg" "$DEMO_DIR/export_presets.cfg" 2>/dev/null
   fi
   if [ $KEEP -eq 1 ]; then
-    if [ $RETAIN_LOGS -eq 0 ]; then
-      # --keep-running: full teardown skip, only the presets restore ran above.
-      return
-    fi
-    # Log retention (main's red/env-blocked path): reap the processes we
-    # booted and shut the sim down, but keep $WORK so the capture survives.
+    # --keep-running: full teardown skip, only the presets restore ran above.
+    # $WORK survives too, so a red run's capture is still there.
+    return
   fi
   [ -n "$GODOT_PID" ]    && kill "$GODOT_PID" 2>/dev/null
   [ -n "$IOS_LOGPID" ]   && kill "$IOS_LOGPID" 2>/dev/null
@@ -361,7 +360,7 @@ ensure_ios_device() {
   # missing, the parse produces nothing and the leg would report SKIP/exit 0 —
   # indistinguishable from "no device attached". Fail loudly instead
   # (FOV-556 review item 4).
-  command -v python3 >/dev/null 2>&1 || { ENV_REASON="python3 not found (needed to parse `devicectl list devices --json`)"; warn "${ENV_REASON}"; return 2; }
+  command -v python3 >/dev/null 2>&1 || { ENV_REASON="python3 not found (needed to parse 'devicectl list devices --json')"; warn "${ENV_REASON}"; return 2; }
 
   # Paired + connected device. A paired-but-unplugged device cannot be installed
   # to, and this target is local/agent-only, so its absence is a SKIP.
@@ -389,8 +388,7 @@ for d in devices:
     if conn.get("tunnelState") != "connected":
         matches.append("not-connected|%s|%s|%s" % (name, ident, udid)); continue
     print("ok|%s|%s|%s" % (name, ident, udid)); sys.exit()
-if matches:
-    print(matches[0])
+print(matches[0] if matches else "none")
 ' "$IOS_DEVICE" "$dev_json" 2>/dev/null)"
   local state dev_name
   IFS='|' read -r state dev_name DEVICE_ID DEVICE_UDID <<< "$dev_info"
@@ -406,9 +404,15 @@ if matches:
     not-connected)
       warn "device '$dev_name' is paired but not connected — plug it in (devicectl state 'connected')"
       return 1;;
-    *)
+    none)
       warn "no paired+connected iOS device${IOS_DEVICE:+ matching '$IOS_DEVICE'} (see 'xcrun devicectl list devices')"
       return 1;;
+    *)
+      # The parser prints a state on every successful path ('none' included),
+      # so empty/unknown output means it crashed or devicectl's JSON schema
+      # moved — never a SKIP/exit 0 (FOV-556 review item 4, FOV-1496).
+      ENV_REASON="could not parse 'xcrun devicectl list devices' output"
+      warn "${ENV_REASON}"; return 2;;
   esac
 
   _ensure_team_id "--target ios-device" || { ENV_REASON="GODOT_IOS_APP_STORE_TEAM_ID missing or not 10 chars"; return 2; }
@@ -1117,19 +1121,24 @@ main() {
 
   # A non-green run keeps its capture: the log *is* the diagnostic (which
   # marker is missing, what the device's StoreKit answered). RETAIN_LOGS=1
-  # (not KEEP) — the capture survives the EXIT trap while the processes the
-  # run booted (godot, sim, device launcher) are still reaped (FOV-556
-  # review item 2: a red run must not leave a booted simulator running).
+  # keeps $WORK through the EXIT trap while the processes the run booted
+  # (godot, sim, device launcher) are still reaped (FOV-556 review item 2: a
+  # red run must not leave a booted simulator running). Under --keep-running
+  # cleanup skips teardown entirely, so $WORK survives without it and the
+  # processes are deliberately left alive (FOV-1496).
   if [ $FAIL -gt 0 ]; then
-    RETAIN_LOGS=1
-    info "logs retained for this run at $WORK (re-run without --keep-running to auto-clean)"
+    [ $KEEP -eq 0 ] && RETAIN_LOGS=1
+    info "logs retained for this run at $WORK"
     exit 1
   fi
   # ENV/BLOCKED is a distinct exit code, not 0: the hard assertions were never
   # exercised, so a green "all clear" would be false confidence.
   if [ $BLOCKED -gt 0 ]; then
     warn "environment blocked — see the row(s) above; nothing about the plugin is implied by this result"
-    if [ -n "$LOG" ]; then RETAIN_LOGS=1; info "logs retained for this run at $WORK"; fi
+    if [ -n "$LOG" ]; then
+      [ $KEEP -eq 0 ] && RETAIN_LOGS=1
+      info "logs retained for this run at $WORK"
+    fi
     exit 3
   fi
   if [ $SKIP -gt 0 ]; then
