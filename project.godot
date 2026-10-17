@@ -20,6 +20,10 @@ config/features=PackedStringArray("4.7", "Mobile")
 config/icon="res://assets/icon.svg"
 config/bundle_identifier="cc.fovea.subsdemo"
 
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/godot-purchase/plugin.cfg")
+
 [autoload]
 
 IapStore="*res://addons/godot-purchase/iap_store.gd"
@@ -34,4 +38,5 @@ window/handheld/orientation=1
 [rendering]
 
 renderer/rendering_method="mobile"
+renderer/rendering_method.android="gl_compatibility"
 textures/vram_compression/import_etc2_astc=true

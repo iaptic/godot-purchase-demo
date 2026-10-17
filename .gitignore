@@ -10,3 +10,12 @@ addons/godot-purchase/bin/
 # smoke-test.sh --target ios-device build cache (export + xcodebuild products,
 # kept so --no-build can reuse the built .app)
 .smoke-ios-device/
+
+# Android (FOV-1633): generated Gradle project, exports, signing material
+android/
+build/
+*.apk
+*.aab
+*.keystore
+*.jks
+export_credentials.cfg

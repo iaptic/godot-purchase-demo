@@ -1,4 +1,4 @@
-[gd_resource type="Resource" script_class="IapCatalog" load_steps=3 format=3]
+[gd_resource type="Resource" script_class="IapCatalog" load_steps=5 format=3]
 
 [ext_resource type="Script" path="res://addons/godot-purchase/iap_catalog.gd" id="1_cat"]
 [ext_resource type="Script" path="res://addons/godot-purchase/iap_catalog_entry.gd" id="2_entry"]
@@ -12,6 +12,18 @@ group = ""
 test_title = ""
 test_description = ""
 
+[sub_resource type="Resource" id="entry_gp_consumable"]
+script = ExtResource("2_entry")
+id = "consumable1"
+type = 0
+platforms = Array[int]([1])
+
+[sub_resource type="Resource" id="entry_gp_sub"]
+script = ExtResource("2_entry")
+id = "subscription1"
+type = 2
+platforms = Array[int]([1])
+
 [resource]
 script = ExtResource("1_cat")
-entries = Array[IapCatalogEntry]([SubResource("entry1")])
+entries = Array[IapCatalogEntry]([SubResource("entry1"), SubResource("entry_gp_consumable"), SubResource("entry_gp_sub")])
