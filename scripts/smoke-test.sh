@@ -51,7 +51,8 @@
 #     the iOS export template (install via Godot → Manage Export Templates).
 #     addons/godot-purchase/bin/libgodot-purchase-sim.a is gitignored; built
 #     if absent (xcodebuild for iOS Simulator from the sibling plugin repo).
-#   - ios-build: Xcode + the iOS export template. No Team ID, device or account:
+#   - ios-build: Xcode + swift + the iOS export template (the macOS dylib is
+#     built too: the exporting editor loads it). No Team ID, device or account:
 #     the committed placeholder Team ID is exported as-is and xcodebuild runs
 #     with CODE_SIGNING_ALLOWED=NO. Proves the iOS compile/export/link path only.
 #   - ios-device: a paired + connected (unlocked) iPhone with Developer Mode on,
@@ -1123,6 +1124,11 @@ run_ios_build_combo() {
     _build_ios_lib "$dev_a" 'generic/platform=iOS' Debug-iphoneos ios_build \
       || { add_result ios-build FAIL "plugin .a build (see $WORK/ios_build_build.log)"; return; }
   fi
+
+  # The exporting editor loads the extension's *macOS* dylib: without it
+  # Godot 4.6 aborts during the first filesystem scan (NSBundle nil URL in
+  # open_dynamic_library; 4.7 only logs the error). Build it like the macOS leg.
+  ensure_macos || { add_result ios-build FAIL "macOS dylib for the exporting editor (see above)"; return; }
 
   local xcodeproj="$WORK/ios_export.xcodeproj"
   info "exporting iOS Xcode project → $xcodeproj"
