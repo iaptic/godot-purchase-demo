@@ -33,6 +33,9 @@
 #   scripts/smoke-test.sh --target ios-device        # iOS device (P1-5):
 #                                                     # export→xcodebuild→devicectl
 #                                                     # install/launch→idevicesyslog
+#   scripts/smoke-test.sh --target ios-build         # iOS build-only (FOV-1975):
+#                                                     # plugin .a → export → unsigned
+#                                                     # xcodebuild; no launch, no asserts
 #   scripts/smoke-test.sh --timeout 45               # seconds to capture after launch
 #   scripts/smoke-test.sh --keep-running             # don't tear down at end
 #   GODOT_IOS_APP_STORE_TEAM_ID=XXXXXXXXXX scripts/smoke-test.sh --target ios
@@ -48,6 +51,10 @@
 #     the iOS export template (install via Godot → Manage Export Templates).
 #     addons/godot-purchase/bin/libgodot-purchase-sim.a is gitignored; built
 #     if absent (xcodebuild for iOS Simulator from the sibling plugin repo).
+#   - ios-build: Xcode + swift + the iOS export template (the macOS dylib is
+#     built too: the exporting editor loads it). No Team ID, device or account:
+#     the committed placeholder Team ID is exported as-is and xcodebuild runs
+#     with CODE_SIGNING_ALLOWED=NO. Proves the iOS compile/export/link path only.
 #   - ios-device: a paired + connected (unlocked) iPhone with Developer Mode on,
 #     GODOT_IOS_APP_STORE_TEAM_ID, the iOS export template, a device-signed
 #     addons/godot-purchase/bin/libgodot-purchase.a (gitignored; built if
@@ -219,7 +226,7 @@ done
 validate_sel() {  # $1=value $2=label $3=allowed-regex
   [[ "$1" =~ $3 ]] || { echo "invalid $2: '$1' (expected: $3)" >&2; exit 2; }
 }
-validate_sel "$TARGET_SEL" "--target" '^(macos|ios|ios-device|android)$'
+validate_sel "$TARGET_SEL" "--target" '^(macos|ios|ios-build|ios-device|android)$'
 
 # Headless trap (hard guard, spec §6.1 / §11 B2): defaultPlatform() returns
 # Platform.TEST when DisplayServer.getName() == "headless" (IapStore.swift), so
@@ -1089,11 +1096,70 @@ run_ios_device_combo() {
   esac
 }
 
+# ─── iOS build-only (FOV-1975) ───────────────────────────────────────────────
+# Compile + export + link the iOS app without launching or signing it: catches
+# Swift iOS compile errors, `.gdextension` ios.* drift, export-preset drift and
+# link errors against the Godot template, on any Mac (no device, sandbox account
+# or Team ID). The placeholder Team ID in export_presets.cfg is exported as-is.
+run_ios_build_combo() {
+  section "ios-build — plugin .a → export → unsigned xcodebuild"
+  info "demo:    $DEMO_DIR"
+  info "plugin:  ${PLUGIN_DIR:-<missing>}"
+  info "work:    $WORK"
+
+  command -v xcodebuild >/dev/null 2>&1 || { add_result ios-build FAIL "xcodebuild not found"; return; }
+  command -v "$GODOT" >/dev/null 2>&1 || { add_result ios-build FAIL "godot not found on PATH (override with GODOT=...)"; return; }
+  _ios_template_zip >/dev/null || { add_result ios-build FAIL "no Godot iOS export template installed"; return; }
+
+  # Use the committed placeholder unless a real Team ID is given (the export only
+  # needs *a* 10-char value; nothing is signed).
+  IOS_TEAM_ID="${IOS_TEAM_ID:-XXXXXXXXXX}"
+  _ensure_team_id "--target ios-build" || { add_result ios-build FAIL "bad GODOT_IOS_APP_STORE_TEAM_ID"; return; }
+
+  # Plugin device .a: this artifact *is* the plugin under test, so rebuild when
+  # missing or older than the sources (same contract as ensure_ios_device).
+  local dev_a="$DEMO_DIR/$DEVICE_A_REL"
+  if [ ! -f "$dev_a" ] || _plugin_source_newer_than "$dev_a"; then
+    if [ $NO_BUILD -eq 1 ]; then add_result ios-build FAIL "device .a missing/stale and --no-build set: $dev_a"; return; fi
+    _build_ios_lib "$dev_a" 'generic/platform=iOS' Debug-iphoneos ios_build \
+      || { add_result ios-build FAIL "plugin .a build (see $WORK/ios_build_build.log)"; return; }
+  fi
+
+  # The exporting editor loads the extension's *macOS* dylib: without it
+  # Godot 4.6 aborts during the first filesystem scan (NSBundle nil URL in
+  # open_dynamic_library; 4.7 only logs the error). Build it like the macOS leg.
+  ensure_macos || { add_result ios-build FAIL "macOS dylib for the exporting editor (see above)"; return; }
+
+  local xcodeproj="$WORK/ios_export.xcodeproj"
+  info "exporting iOS Xcode project → $xcodeproj"
+  _export_ios_xcodeproj "$xcodeproj" "$WORK/ios_export.log" || {
+    # On CI $WORK is gone with the runner, so the log must reach stdout.
+    tail -40 "$WORK/ios_export.log"
+    add_result ios-build FAIL "godot --export-release iOS (see $WORK/ios_export.log)"; return
+  }
+
+  local scheme; scheme="$(basename "$xcodeproj" .xcodeproj)"
+  info "xcodebuild (generic/platform=iOS, unsigned)…"
+  ( xcodebuild -project "$xcodeproj" -scheme "$scheme" \
+      -configuration Debug -destination 'generic/platform=iOS' \
+      -derivedDataPath "$WORK/ios_build_dd" \
+      CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+      build >"$WORK/ios_xcbuild.log" 2>&1 ) || {
+    warn "xcodebuild failed — tail of $WORK/ios_xcbuild.log:"
+    tail -30 "$WORK/ios_xcbuild.log"
+    add_result ios-build FAIL "xcodebuild (see $WORK/ios_xcbuild.log)"; return
+  }
+  [ -d "$(find "$WORK/ios_build_dd/Build/Products" -name '*.app' -path '*Debug-iphoneos*' -print -quit 2>/dev/null)" ] \
+    || { add_result ios-build FAIL "xcodebuild succeeded but produced no .app"; return; }
+  add_result ios-build PASS "built, not launched"
+}
+
 # ─── main ────────────────────────────────────────────────────────────────────
 main() {
   case "$TARGET_SEL" in
     macos)      run_macos_combo;;
     ios)        run_ios_combo;;
+    ios-build)  run_ios_build_combo;;
     ios-device) run_ios_device_combo;;
   esac
 
