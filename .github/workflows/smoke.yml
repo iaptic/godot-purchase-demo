@@ -125,3 +125,107 @@ jobs:
           # = #1–#3). The dylib is already in bin/, so the script skips its own
           # build and goes straight to launch + capture + assert.
           scripts/smoke-test.sh --target macos
+
+  # iOS build-only leg (FOV-1975, plans/ios-ci-leg-design.md §3A). Compiles the
+  # plugin's iOS static lib, exports the Xcode project with the committed
+  # placeholder Team ID, and builds it unsigned for generic/platform=iOS. It
+  # never launches the app (GitHub-hosted runners have no device and the sim is
+  # upstream-blocked, godot#118161): it catches Swift iOS compile errors,
+  # `.gdextension` ios.* drift, export-preset drift and link errors against the
+  # Godot template. No secrets beyond the plugin deploy key.
+  #
+  # Hosted on purpose (FOV-1973): PR-gating jobs stay on GitHub-hosted runners;
+  # the self-hosted Mac only runs scheduled / workflow_dispatch jobs. Cost is
+  # ~$1 per run (macOS $0.062/min), so: no run on push to main (the PR already
+  # built it), doc-only PRs skip the expensive steps, and the workflow-level
+  # concurrency group cancels superseded runs.
+  ios-build:
+    if: github.event_name != 'push'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout demo
+        uses: actions/checkout@v4
+
+      # Doc-only PRs skip every later step (the job still reports success, so a
+      # required check stays satisfied). Inverse filter on purpose: anything that
+      # is not obviously documentation builds, so a new source dir can't slip
+      # past a whitelist. workflow_dispatch always builds.
+      - name: Detect iOS-relevant changes
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != "pull_request" ]; then echo "build=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          changed="$(git diff --name-only "$BASE_SHA" HEAD)"
+          echo "Changed files:"; echo "$changed"
+          if [ -z "$changed" ] || grep -qvE '(^|/)[^/]*\.md$|^(docs|plans|lessons)/|\.gif$' <<< "$changed"; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Doc-only change: skipping the iOS build."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Same private sibling checkout + deploy key as the macOS job (see there).
+      - name: Checkout plugin (private sibling repo)
+        if: steps.changes.outputs.build == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: iaptic/godot-plugin-purchases
+          path: godot-plugin-purchases
+          ssh-key: ${{ secrets.GODOT_PLUGIN_REPO_SSH_KEY }}
+
+      - name: Install Godot ${{ env.GODOT_VERSION }}
+        if: steps.changes.outputs.build == 'true'
+        run: |
+          set -euo pipefail
+          dest="$GITHUB_WORKSPACE/.godot-tool"
+          mkdir -p "$dest"
+          url="https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          curl -fL --retry 3 -o "$dest/godot.zip" "$url"
+          ( cd "$dest" && unzip -q godot.zip && rm godot.zip )
+          xattr -dr com.apple.quarantine "$dest/Godot.app" 2>/dev/null || true
+          bin="$dest/Godot.app/Contents/MacOS/Godot"
+          [ -x "$bin" ] || { echo "::error::Godot binary not found at $bin"; exit 1; }
+          echo "GODOT=$bin" >> "$GITHUB_ENV"
+          echo "Installed Godot: $("$bin" --version)"
+
+      # The export-templates .tpz is ~1 GB and holds every platform; keep only
+      # templates/ios.zip (+ version.txt), cached per Godot version, and link it
+      # where Godot looks: export_templates/<major.minor.patch.status>/, i.e.
+      # "4.6-stable" -> "4.6.stable".
+      - name: Cache iOS export template
+        if: steps.changes.outputs.build == 'true'
+        id: tpl
+        uses: actions/cache@v4
+        with:
+          path: ~/godot-ios-template
+          key: godot-ios-template-${{ env.GODOT_VERSION }}
+
+      - name: Install iOS export template
+        if: steps.changes.outputs.build == 'true'
+        env:
+          CACHE_HIT: ${{ steps.tpl.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          src="$HOME/godot-ios-template"
+          if [ "$CACHE_HIT" != "true" ]; then
+            mkdir -p "$src"
+            url="https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+            curl -fL --retry 3 -o "$RUNNER_TEMP/templates.tpz" "$url"
+            unzip -q -j "$RUNNER_TEMP/templates.tpz" templates/ios.zip templates/version.txt -d "$src"
+            rm -f "$RUNNER_TEMP/templates.tpz"
+          fi
+          base="$HOME/Library/Application Support/Godot/export_templates"
+          mkdir -p "$base"
+          ln -sfn "$src" "$base/${GODOT_VERSION//-/.}"
+          ls -la "$base/${GODOT_VERSION//-/.}/"
+
+      - name: Build iOS (plugin .a → export → unsigned xcodebuild)
+        if: steps.changes.outputs.build == 'true'
+        env:
+          PLUGIN_DIR: ${{ github.workspace }}/godot-plugin-purchases
+        run: scripts/smoke-test.sh --target ios-build
