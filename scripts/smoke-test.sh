@@ -1126,8 +1126,11 @@ run_ios_build_combo() {
 
   local xcodeproj="$WORK/ios_export.xcodeproj"
   info "exporting iOS Xcode project → $xcodeproj"
-  _export_ios_xcodeproj "$xcodeproj" "$WORK/ios_export.log" \
-    || { add_result ios-build FAIL "godot --export-release iOS (see $WORK/ios_export.log)"; return; }
+  _export_ios_xcodeproj "$xcodeproj" "$WORK/ios_export.log" || {
+    # On CI $WORK is gone with the runner, so the log must reach stdout.
+    tail -40 "$WORK/ios_export.log"
+    add_result ios-build FAIL "godot --export-release iOS (see $WORK/ios_export.log)"; return
+  }
 
   local scheme; scheme="$(basename "$xcodeproj" .xcodeproj)"
   info "xcodebuild (generic/platform=iOS, unsigned)…"
