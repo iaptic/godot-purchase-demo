@@ -423,6 +423,9 @@ On a device, pass the same variables as `DEVICECTL_CHILD_*` and pull the log wit
 `xcrun devicectl device copy from --domain-type appDataContainer
 --domain-identifier cc.fovea.subsdemo --source Documents/smoke-evidence.log`.
 
+Set only one of `GOD_SMOKE_ORDER` / `GOD_SMOKE_REDEEM` at a time: both hooks fire
+on the same store-ready event, so the two sheets would collide.
+
 A purchase or a redemption needs a signed-in sandbox account on the host; the
 sheet asks for the password otherwise.
 

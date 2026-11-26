@@ -23,6 +23,8 @@ var _file: FileAccess
 
 func _ready() -> void:
 	_file = FileAccess.open(EVIDENCE, FileAccess.WRITE)
+	if _file == null:
+		_log("[smoke:warn] cannot open %s (error %d): evidence goes to stdout only" % [EVIDENCE, FileAccess.get_open_error()])
 	IapStore.approved.connect(_on_approved)
 	IapStore.error.connect(_on_error)
 	IapStore.finished.connect(_on_finished)
