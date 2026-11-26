@@ -401,6 +401,31 @@ before a release. The `ios-build` job in the same workflow (FOV-1975) runs
 `--target ios-build` on PRs: it proves the iOS plugin `.a` compiles, the export
 works and the app links, but never launches it.
 
+## Offer-code redemption checks (manual, FOV-2766)
+
+`smoke-test.sh` does not drive `redeem_code()`. `src/smoke_hooks.gd` does, when
+`GOD_SMOKE_REDEEM=1` (calls `IapStore.redeem_code({})`) or `GOD_SMOKE_ORDER=1`
+(orders the first loaded consumable) is set. It prints `[smoke:*]` lines for
+every `approved` (with a per-transaction count, for the dedupe check),
+`finished` and `error`, and mirrors them to `user://smoke-evidence.log`.
+
+On macOS, run the **exported** app — a `godot --path` run uses the editor's
+bundle id and loads no products:
+
+```sh
+godot --headless --path . --export-release "macOS" build/macos/demo.app
+GOD_SMOKE_CATALOG=res://iap_catalog.smoke.tres GOD_SMOKE_REDEEM=1 \
+  ./build/macos/demo.app/Contents/MacOS/godot-purchase-demo
+# evidence: ~/Library/Application Support/Godot/app_userdata/godot-purchase-demo/smoke-evidence.log
+```
+
+On a device, pass the same variables as `DEVICECTL_CHILD_*` and pull the log with
+`xcrun devicectl device copy from --domain-type appDataContainer
+--domain-identifier cc.fovea.subsdemo --source Documents/smoke-evidence.log`.
+
+A purchase or a redemption needs a signed-in sandbox account on the host; the
+sheet asks for the password otherwise.
+
 ## Roadmap
 
 - **P1 — iOS**: ~~build the iOS static `.a`, add `ios.*` to the `.gdextension`~~
