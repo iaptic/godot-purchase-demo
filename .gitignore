@@ -11,5 +11,14 @@ addons/godot-purchase/bin/
 # kept so --no-build can reuse the built .app)
 .smoke-ios-device/
 
+# Android (FOV-1633): generated Gradle project, exports, signing material
+android/
+build/
+*.apk
+*.aab
+*.keystore
+*.jks
+export_credentials.cfg
+
 # macOS export (FOV-2766 preset)
 build/macos/

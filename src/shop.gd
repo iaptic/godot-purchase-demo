@@ -15,6 +15,7 @@ var _smoke := false
 func _ready():
 	IapStore.approved.connect(_on_approved)
 	IapStore.error.connect(_on_error)
+	IapStore.store_ready.connect(_show_products)
 	# The smoke harness (scripts/smoke-test.sh) points GOD_SMOKE_CATALOG at the
 	# known-good sandbox catalog (iap_catalog.smoke.tres); the quickstart default
 	# is pro_unlock (iap_catalog.tres).
@@ -25,7 +26,7 @@ func _ready():
 	if OS.get_environment("GOD_SMOKE_REDEEM") != "" or OS.get_environment("GOD_SMOKE_ORDER") != "":
 		add_child(preload("res://src/smoke_hooks.gd").new())
 	IapStore.register(_catalog)
-	IapStore.initialize([])  # default_platform() picks APPLE_APPSTORE on macOS/iOS
+	IapStore.initialize([])  # default_platform(): APPLE_APPSTORE on macOS/iOS, GOOGLE_PLAY on Android
 
 func _on_buy_pressed():
 	var product = IapStore.get_product("pro_unlock", IapStore.Platform.UNKNOWN)
@@ -59,6 +60,22 @@ func _first_loaded_product(only_consumable := false) -> IapProduct:
 			continue
 		return candidate
 	return null
+
+# Lists every loaded catalogue product with its first offer's price.
+func _show_products() -> void:
+	var lines: PackedStringArray = []
+	for entry in _catalog.entries:
+		var product = IapStore.get_product(entry.id, IapStore.Platform.UNKNOWN)
+		if product == null:
+			continue
+		var offer = product.get_offer("")
+		var price := "-"
+		if offer and offer.pricing_phases.size() > 0:
+			price = offer.pricing_phases[0].price
+		var line := "%s — %s (%d offer(s))%s" % [product.title, price, product.offers.size(), " ✓ owned" if product.owned else ""]
+		print("[shop] product=%s %s" % [product.product_id, line])
+		lines.append(line)
+	$Products.text = "\n".join(lines) if not lines.is_empty() else "No products loaded"
 
 func _on_approved(tx: IapTransaction) -> void:
 	if tx.has_product("pro_unlock"):

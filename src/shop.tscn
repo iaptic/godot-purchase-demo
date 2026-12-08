@@ -12,4 +12,12 @@ offset_top = 40.0
 offset_right = 260.0
 offset_bottom = 100.0
 
+[node name="Products" type="Label" parent="."]
+offset_left = 40.0
+offset_top = 120.0
+offset_right = 660.0
+offset_bottom = 600.0
+text = "Loading products…"
+autowrap_mode = 3
+
 [connection signal="pressed" from="BuyButton" to="." method="_on_buy_pressed"]
