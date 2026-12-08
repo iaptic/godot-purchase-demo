@@ -22,6 +22,9 @@ func _ready():
 	var smoke := OS.get_environment("GOD_SMOKE_CATALOG")
 	_smoke = smoke != ""
 	_catalog = load(smoke) if _smoke else preload("res://iap_catalog.tres")
+	# FOV-2766 harness-only redeem/order checks (src/smoke_hooks.gd).
+	if OS.get_environment("GOD_SMOKE_REDEEM") != "" or OS.get_environment("GOD_SMOKE_ORDER") != "":
+		add_child(preload("res://src/smoke_hooks.gd").new())
 	IapStore.register(_catalog)
 	IapStore.initialize([])  # default_platform(): APPLE_APPSTORE on macOS/iOS, GOOGLE_PLAY on Android
 

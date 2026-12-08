@@ -169,8 +169,8 @@ The hard-#4 ids are `demo_weekly_basic` and `one_token`.
 
 | Flag | Default | Notes |
 |---|---|---|
-| `--target` | `macos` | `macos` (P0), `ios` (P1-3, simulator — upstream-blocked on GH-118161), `ios-device` (P1-5, physical device), `android` (P2, `GooglePlayAdapter` + native-build path — errors as not-implemented). Named `--target` (not `--platform`) to avoid colliding with Godot's own `--platform` export flag. |
-| `--no-build` | off | Reuse already-built artifacts: the dylib (`macos`), the sim/device plugin `.a` (`ios`/`ios-device`), and — for `ios-device` — the `.app` from the previous run (no export, no `xcodebuild`). |
+| `--target` | `macos` | `macos` (P0), `ios` (P1-3, simulator — upstream-blocked on GH-118161), `ios-build` (FOV-1975, compile + export + unsigned link only: no launch, no assertions, no Team ID needed), `ios-device` (P1-5, physical device), `android` (P2, `GooglePlayAdapter` + native-build path — errors as not-implemented). Named `--target` (not `--platform`) to avoid colliding with Godot's own `--platform` export flag. |
+| `--no-build` | off | Reuse already-built artifacts: the dylib (`macos`), the sim/device plugin `.a` (`ios`/`ios-build`/`ios-device`), and — for `ios-device` — the `.app` from the previous run (no export, no `xcodebuild`). |
 | `--keep-running` | off | Leave the app running after the capture window (don't kill it), and keep the capture log + temp dir for inspection. Per spec §8 — for poking the live app while iterating. On `ios-device` the syslog capture still stops at the window; only the app is left alive, together with the attached `devicectl … --console` launcher process — so this flag is for human-interactive use only (the next run's `--terminate-existing` clears the app). Applies to red runs too: nothing is torn down, whatever the result. |
 | `--timeout` | `30` | Seconds to capture after launch before stopping godot. |
 
@@ -187,7 +187,7 @@ are still stopped; with it, they are left running too.
 | `GODOT` | `godot` | Path to the Godot binary. |
 | `SWIFT` | `swift` | Path to the Swift binary (only used to build the dylib if missing). |
 | `PLUGIN_DIR` | auto | Sibling plugin repo (used only to build the dylib if missing). Auto-probes both `../godot-plugin-purchase` (local) and `../godot-plugin-purchases` (the GitHub clone name); override if your checkout lives elsewhere. |
-| `GODOT_IOS_APP_STORE_TEAM_ID` | _unset_ | 10-char Apple Team ID for the iOS export. **Required** for `--target ios` and `--target ios-device`. `export_presets.cfg` ships a non-secret placeholder (`XXXXXXXXXX`); the harness rewrites it into a temp copy before `godot --export-release iOS`. The Team ID is a one-time per-machine secret — **never commit it**. |
+| `GODOT_IOS_APP_STORE_TEAM_ID` | _unset_ | 10-char Apple Team ID for the iOS export. **Required** for `--target ios` and `--target ios-device`; `--target ios-build` falls back to the placeholder (nothing is signed). `export_presets.cfg` ships a non-secret placeholder (`XXXXXXXXXX`); the harness rewrites it into a temp copy before `godot --export-release iOS`. The Team ID is a one-time per-machine secret — **never commit it**. |
 | `IOS_SIM_NAME` | `iPhone 17` | iOS simulator device type to boot (`--target ios`). Matches CDV's `IOS_SIM_NAME` (FOV-468) so the Godot leg reuses the same sim the Cordova leg boots. Override if a different device type is installed. |
 | `IOS_DEVICE` | _first connected_ | Device for `--target ios-device`, as a `devicectl` name, identifier or UDID. Set it when more than one device is plugged in; an unknown value reports `SKIP`. |
 | `GOD_SMOKE_DEVICE_CACHE` | `<demo>/.smoke-ios-device` | `--target ios-device` build cache (exported `.xcodeproj` + `xcodebuild` products). Outside the temp dir on purpose so `--no-build` can reuse them. Gitignored. |
@@ -397,7 +397,37 @@ environment drift.
 **Local/agent gate only.** `ios-device` is deliberately **not** in
 `.github/workflows/smoke.yml`: GitHub-hosted macOS runners have no device. The
 macOS soft leg remains the CI gate; the device leg is what a human or agent runs
-before a release.
+before a release. The `ios-build` job in the same workflow (FOV-1975) runs
+`--target ios-build` on PRs: it proves the iOS plugin `.a` compiles, the export
+works and the app links, but never launches it.
+
+## Offer-code redemption checks (manual, FOV-2766)
+
+`smoke-test.sh` does not drive `redeem_code()`. `src/smoke_hooks.gd` does, when
+`GOD_SMOKE_REDEEM=1` (calls `IapStore.redeem_code({})`) or `GOD_SMOKE_ORDER=1`
+(orders the first loaded consumable) is set. It prints `[smoke:*]` lines for
+every `approved` (with a per-transaction count, for the dedupe check),
+`finished` and `error`, and mirrors them to `user://smoke-evidence.log`.
+
+On macOS, run the **exported** app — a `godot --path` run uses the editor's
+bundle id and loads no products:
+
+```sh
+godot --headless --path . --export-release "macOS" build/macos/demo.app
+GOD_SMOKE_CATALOG=res://iap_catalog.smoke.tres GOD_SMOKE_REDEEM=1 \
+  ./build/macos/demo.app/Contents/MacOS/godot-purchase-demo
+# evidence: ~/Library/Application Support/Godot/app_userdata/godot-purchase-demo/smoke-evidence.log
+```
+
+On a device, pass the same variables as `DEVICECTL_CHILD_*` and pull the log with
+`xcrun devicectl device copy from --domain-type appDataContainer
+--domain-identifier cc.fovea.subsdemo --source Documents/smoke-evidence.log`.
+
+Set only one of `GOD_SMOKE_ORDER` / `GOD_SMOKE_REDEEM` at a time: both hooks fire
+on the same store-ready event, so the two sheets would collide.
+
+A purchase or a redemption needs a signed-in sandbox account on the host; the
+sheet asks for the password otherwise.
 
 ## Roadmap
 

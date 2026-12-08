@@ -19,3 +19,6 @@ build/
 *.keystore
 *.jks
 export_credentials.cfg
+
+# macOS export (FOV-2766 preset)
+build/macos/
