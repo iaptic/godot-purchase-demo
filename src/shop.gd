@@ -16,6 +16,12 @@ func _ready():
 	IapStore.approved.connect(_on_approved)
 	IapStore.error.connect(_on_error)
 	IapStore.store_ready.connect(_show_products)
+	IapStore.pending.connect(_on_pending)
+	IapStore.finished.connect(_on_finished)
+	IapStore.receipts_ready.connect(_on_receipts_ready)
+	# Your app's player id. Google Play sends md5() of it with each purchase so iaptic can
+	# link the purchase to the player. Synthetic id for the demo.
+	IapStore.application_username = "demo-player-1"
 	# The smoke harness (scripts/smoke-test.sh) points GOD_SMOKE_CATALOG at the
 	# known-good sandbox catalog (iap_catalog.smoke.tres); the quickstart default
 	# is pro_unlock (iap_catalog.tres).
@@ -61,13 +67,22 @@ func _first_loaded_product(only_consumable := false) -> IapProduct:
 		return candidate
 	return null
 
-# Lists every loaded catalogue product with its first offer's price.
+# Lists every loaded catalogue product with its first offer's price, and adds one
+# Buy button per product (the Android catalogue has no pro_unlock).
 func _show_products() -> void:
 	var lines: PackedStringArray = []
+	for child in $ProductButtons.get_children():
+		child.queue_free()
 	for entry in _catalog.entries:
 		var product = IapStore.get_product(entry.id, IapStore.Platform.UNKNOWN)
 		if product == null:
 			continue
+		if product.get_offer("") != null:
+			var button := Button.new()
+			button.text = "Buy %s" % product.product_id
+			button.custom_minimum_size = Vector2(0, 80)
+			button.pressed.connect(_order_product.bind(product.product_id))
+			$ProductButtons.add_child(button)
 		var offer = product.get_offer("")
 		var price := "-"
 		if offer and offer.pricing_phases.size() > 0:
@@ -77,11 +92,38 @@ func _show_products() -> void:
 		lines.append(line)
 	$Products.text = "\n".join(lines) if not lines.is_empty() else "No products loaded"
 
+func _order_product(product_id: String) -> void:
+	var product = IapStore.get_product(product_id, IapStore.Platform.UNKNOWN)
+	if product == null:
+		return
+	var offer = product.get_offer("")
+	print("[shop] ordering product=%s offer=%s" % [product_id, offer.offer_id])
+	IapStore.order(offer)
+
+func _on_restore_pressed() -> void:
+	print("[shop] restore")
+	IapStore.restore_purchases()
+
 func _on_approved(tx: IapTransaction) -> void:
+	print("[shop] approved %s" % _tx_label(tx))
 	if tx.has_product("pro_unlock"):
 		SaveGame.unlocked = true
 		print("[shop] Pro unlocked!")
 	tx.finish()
+
+func _on_pending(tx: IapTransaction) -> void:
+	print("[shop] pending %s — waiting for the payment to complete" % _tx_label(tx))
+
+func _on_finished(tx: IapTransaction) -> void:
+	print("[shop] finished %s" % _tx_label(tx))
+	_show_products()
+
+func _on_receipts_ready() -> void:
+	_show_products()
+
+# Never log a full purchase token or order id.
+func _tx_label(tx: IapTransaction) -> String:
+	return "products=%s token=%s…" % [str(tx.products), tx.purchase_id.left(8)]
 
 func _on_error(err: IapError) -> void:
 	push_error("[iap] %d: %s" % [err.code, err.message])
