@@ -22,6 +22,9 @@ func _init():
     _test_m6_get_product_empty()
     _test_m7_order_invalid_product()
     _test_m7_error_to_string_format()
+    _test_fov1269_has_product()
+    _test_fov1269_verify_fails_loudly()
+    _test_fov1269_offer_order_unattached()
 
     if failures.is_empty():
         print("[godot-purchase:test] PASS (all milestones)")
@@ -231,3 +234,32 @@ func _test_m7_error_to_string_format() -> void:
     _expect(s.contains("6777006"), "M7: error string should contain error code")
     _expect(s.contains("APPLE_APPSTORE"), "M7: error string should contain platform name")
     _expect(s.contains("pro_unlock"), "M7: error string should contain product_id")
+
+# FOV-1269: has_product() looks up the transaction's products array.
+func _test_fov1269_has_product() -> void:
+    var tx = ClassDB.instantiate("IapTransaction")
+    if tx == null: return
+    _expect(not tx.has_product("pro_unlock"), "FOV-1269: has_product on empty products should be false")
+    tx.products = ["coins_100", "pro_unlock"]
+    _expect(tx.has_product("pro_unlock"), "FOV-1269: has_product should find a listed product")
+    _expect(not tx.has_product("other"), "FOV-1269: has_product should be false for an unlisted product")
+
+# FOV-1269: verify() is not implemented — it must return a SETUP error, not silently succeed.
+# (Each call also push_error()s; that log line is expected in the test output.)
+func _test_fov1269_verify_fails_loudly() -> void:
+    for c in ["IapTransaction", "IapReceipt"]:
+        var obj = ClassDB.instantiate(c)
+        if obj == null: continue
+        var ret = obj.verify()
+        _expect(ret != null and ret.code == 6777001, "FOV-1269: " + c + ".verify() should return a SETUP error")
+
+# FOV-1269: an offer not built by an IapStore adapter cannot order — SETUP error, not nil.
+# (The call also push_error()s; that log line is expected in the test output.)
+func _test_fov1269_offer_order_unattached() -> void:
+    var offer = ClassDB.instantiate("IapOffer")
+    if offer == null: return
+    offer.product_id = "pro_unlock"
+    offer.platform = 0  # APPLE_APPSTORE
+    var ret = offer.order({})
+    _expect(ret != null and ret.code == 6777001, "FOV-1269: unattached offer.order() should return a SETUP error")
+    _expect(ret != null and ret.product_id == "pro_unlock", "FOV-1269: offer.order() error should carry the product id")
