@@ -10,14 +10,17 @@
 # runners, so a hard #4 would red a working tree. "Always-green" = #1–#3;
 # hard #4 is P3-4 (schedule / self-hosted host).
 #
-# Why the runner is `macos-26` (not macos-15, not the rolling `latest` label):
-# the pinned SwiftGodot revision uses `String.utf8Span` (a macOS 26 SDK API,
-# gated `#available(macOS 26.0, *)` in EditorInterop.swift), so `swift build`
-# needs Xcode 26 / the macOS 26 SDK. macos-15's Xcode 16.x ships only the
-# macOS 15 SDK → "value of type 'String' has no member 'utf8Span'" (CI run
-# 27841842598). macos-26's default Xcode is 26.5 (Swift 6.3, same as the GODGD
-# build host). The bare `macos-NN` label is the Apple-Silicon (arm64) image,
-# which loads the macos.arm64 dylib; `macos-NN-intel` is x86_64 and cannot.
+# Why the runner is `xcode-27` (GitHub's GA macOS 27 + Xcode 27 image; there
+# is no `macos-27` label, images are now named per Xcode major):
+# the plugin's redeem_code() (FOV-2766) calls StoreKit APIs that exist only in
+# the Xcode 27 SDK (`AppStore.presentOfferCodeRedeemSheet(from:options:)`,
+# `StoreKitError.invalidPresentationContext`). `#available` is a runtime check,
+# so the symbols must still be in the SDK at compile time; macos-26 tops out at
+# Xcode 26.6 / macOS 26.5 SDK → "extra argument 'options' in call" (CI run
+# 49088883011, red since 2026-11-26). Xcode 27 also covers the older
+# SwiftGodot need for the macOS 26 SDK (`String.utf8Span`), and matches the
+# GODGD build host (Xcode 27.2, Swift 6.4). The image is arm64 only, which
+# loads the macos.arm64 dylib. Version-pinned, never the rolling `latest` label.
 name: smoke
 
 on:
@@ -44,15 +47,10 @@ env:
 
 jobs:
   macos:
-    # `macos-26` (not macos-15): the pinned SwiftGodot needs the macOS 26 SDK
-    # (String.utf8Span; macos-15's Xcode 16.x lacks it → build error). macos-26's
-    # default Xcode is 26.5 (Swift 6.3, matches the GODGD build host). The bare
-    # `macos-NN` label is the Apple-Silicon (arm64) image — there is no
-    # `-arm64` suffix (`macos-NN-intel` is x86_64) — which loads the
-    # macos.arm64 dylib. Version-pinned, never the rolling `latest` label.
-    # (FOV-560 originally wrote "macos-15-arm64" — that label does not exist;
-    # actionlint rejects it.)
-    runs-on: macos-26
+    # `xcode-27`: see the header. History: FOV-560 wrote "macos-15-arm64"
+    # (no such label); macos-15 lacked the macOS 26 SDK; macos-26 lacks the
+    # Xcode 27 SDK (FOV-3417).
+    runs-on: xcode-27
     timeout-minutes: 20
     steps:
       - name: Checkout demo
@@ -141,7 +139,7 @@ jobs:
   # concurrency group cancels superseded runs.
   ios-build:
     if: github.event_name != 'push'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - name: Checkout demo
