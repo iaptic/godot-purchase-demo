@@ -282,7 +282,9 @@ ensure_macos() {
     [ -d "$PLUGIN_DIR" ] || { warn "plugin dir not found at $PLUGIN_DIR (needed to build the dylib)"; return 1; }
     info "dylib missing (gitignored) — building from $PLUGIN_DIR …"
     ( cd "$PLUGIN_DIR" && "$SWIFT" build ) || { warn "swift build failed"; return 1; }
-    local built="$PLUGIN_DIR/.build/arm64-apple-macosx/debug/libgodot-purchase.dylib"
+    # Ask SwiftPM where it put the product: Swift 6.4's swiftbuild backend uses
+    # .build/out/Products/Debug, older ones .build/arm64-apple-macosx/debug.
+    local built; built="$(cd "$PLUGIN_DIR" && "$SWIFT" build --show-bin-path)/libgodot-purchase.dylib"
     [ -f "$built" ] || { warn "build produced no dylib at $built"; return 1; }
     mkdir -p "$(dirname "$dylib")"
     cp "$built" "$dylib" || { warn "failed to copy dylib into bin/"; return 1; }

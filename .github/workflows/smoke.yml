@@ -98,8 +98,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p addons/godot-purchase/bin
-          cp godot-plugin-purchases/.build/arm64-apple-macosx/debug/libgodot-purchase.dylib \
-             addons/godot-purchase/bin/
+          # SwiftPM decides the output dir (Swift 6.4's swiftbuild backend uses
+          # .build/out/Products/Debug, not .build/arm64-apple-macosx/debug).
+          bin="$(cd godot-plugin-purchases && swift build --show-bin-path)"
+          cp "$bin/libgodot-purchase.dylib" addons/godot-purchase/bin/
 
       - name: Import project (register GDExtension)
         run: |
