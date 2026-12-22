@@ -12,12 +12,26 @@ offset_top = 40.0
 offset_right = 260.0
 offset_bottom = 100.0
 
-[node name="Products" type="Label" parent="."]
+[node name="RestoreButton" type="Button" parent="."]
+text = "Restore"
+offset_left = 300.0
+offset_top = 40.0
+offset_right = 520.0
+offset_bottom = 100.0
+
+[node name="ProductButtons" type="VBoxContainer" parent="."]
 offset_left = 40.0
 offset_top = 120.0
 offset_right = 660.0
-offset_bottom = 600.0
+offset_bottom = 400.0
+
+[node name="Products" type="Label" parent="."]
+offset_left = 40.0
+offset_top = 420.0
+offset_right = 660.0
+offset_bottom = 900.0
 text = "Loading products…"
 autowrap_mode = 3
 
 [connection signal="pressed" from="BuyButton" to="." method="_on_buy_pressed"]
+[connection signal="pressed" from="RestoreButton" to="." method="_on_restore_pressed"]
